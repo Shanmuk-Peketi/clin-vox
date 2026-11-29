@@ -1,0 +1,296 @@
+// VaaniScribe: clinical vocabulary, demo formulary, safety checks and text builders.
+// Pure functions only (no DOM), so the same code runs in the browser, the server and the tests.
+// The formulary is a small prototype list of common Indian OPD medicines, not a drug database.
+
+export const FORMULARY = [
+  { name: 'Paracetamol', aliases: ['paracetamol', 'acetaminophen', 'pcm', 'dolo', 'crocin', 'calpol'], strengths: [500, 650, 1000], unit: 'mg' },
+  { name: 'Azithromycin', aliases: ['azithromycin', 'azithro', 'azee', 'azithral'], strengths: [250, 500], unit: 'mg' },
+  { name: 'Amoxicillin', aliases: ['amoxicillin', 'amoxycillin', 'amox', 'mox'], strengths: [250, 500], unit: 'mg' },
+  { name: 'Amoxicillin + Clavulanic acid', aliases: ['augmentin', 'amoxiclav', 'co-amoxiclav'], strengths: [375, 625, 1000], unit: 'mg' },
+  { name: 'Cefixime', aliases: ['cefixime', 'zifi', 'taxim-o'], strengths: [100, 200, 400], unit: 'mg' },
+  { name: 'Ciprofloxacin', aliases: ['ciprofloxacin', 'cipro', 'ciplox'], strengths: [250, 500, 750], unit: 'mg' },
+  { name: 'Doxycycline', aliases: ['doxycycline', 'doxy'], strengths: [100], unit: 'mg' },
+  { name: 'Metronidazole', aliases: ['metronidazole', 'metrogyl', 'flagyl'], strengths: [200, 400], unit: 'mg' },
+  { name: 'Ondansetron', aliases: ['ondansetron', 'ondem', 'emeset'], strengths: [4, 8], unit: 'mg' },
+  { name: 'Domperidone', aliases: ['domperidone', 'domstal'], strengths: [10], unit: 'mg' },
+  { name: 'Pantoprazole', aliases: ['pantoprazole', 'pantop', 'pan'], strengths: [20, 40], unit: 'mg' },
+  { name: 'Omeprazole', aliases: ['omeprazole', 'omez'], strengths: [20, 40], unit: 'mg' },
+  { name: 'Cetirizine', aliases: ['cetirizine', 'cetzine', 'okacet'], strengths: [10], unit: 'mg' },
+  { name: 'Levocetirizine', aliases: ['levocetirizine', 'levocet'], strengths: [5], unit: 'mg' },
+  { name: 'Montelukast', aliases: ['montelukast', 'montair'], strengths: [4, 5, 10], unit: 'mg' },
+  { name: 'Salbutamol', aliases: ['salbutamol', 'asthalin'], strengths: [2, 4], unit: 'mg' },
+  { name: 'Ibuprofen', aliases: ['ibuprofen', 'brufen'], strengths: [200, 400, 600], unit: 'mg' },
+  { name: 'Diclofenac', aliases: ['diclofenac', 'voveran'], strengths: [50, 75, 100], unit: 'mg' },
+  { name: 'Tramadol', aliases: ['tramadol'], strengths: [50, 100], unit: 'mg' },
+  { name: 'Prednisolone', aliases: ['prednisolone', 'wysolone'], strengths: [5, 10, 20, 40], unit: 'mg' },
+  { name: 'Metformin', aliases: ['metformin', 'glycomet'], strengths: [500, 850, 1000], unit: 'mg' },
+  { name: 'Glimepiride', aliases: ['glimepiride', 'amaryl'], strengths: [1, 2, 4], unit: 'mg' },
+  { name: 'Amlodipine', aliases: ['amlodipine', 'amlong', 'amlopres'], strengths: [2.5, 5, 10], unit: 'mg' },
+  { name: 'Telmisartan', aliases: ['telmisartan', 'telma'], strengths: [20, 40, 80], unit: 'mg' },
+  { name: 'Atorvastatin', aliases: ['atorvastatin', 'atorva'], strengths: [10, 20, 40, 80], unit: 'mg' },
+  { name: 'Hydroxyzine', aliases: ['hydroxyzine', 'atarax'], strengths: [10, 25], unit: 'mg' },
+  { name: 'Hydralazine', aliases: ['hydralazine'], strengths: [25, 50], unit: 'mg' },
+  { name: 'Clonazepam', aliases: ['clonazepam'], strengths: [0.25, 0.5, 1, 2], unit: 'mg' },
+  { name: 'Clonidine', aliases: ['clonidine'], strengths: [0.1, 0.2], unit: 'mg' },
+  { name: 'Vitamin D3', aliases: ['vitamin d3', 'cholecalciferol'], strengths: [60000], unit: 'IU' },
+  { name: 'ORS', aliases: ['ors', 'oral rehydration solution', 'electral'], strengths: [], unit: 'sachet', noStrength: true },
+];
+
+// Look-alike / sound-alike pairs that a busy doctor (or a speech engine) can confuse.
+export const SOUND_ALIKE = [
+  ['Metformin', 'Metronidazole'],
+  ['Hydroxyzine', 'Hydralazine'],
+  ['Clonazepam', 'Clonidine'],
+  ['Tramadol', 'Trazodone'],
+  ['Prednisolone', 'Prednisone'],
+  ['Glimepiride', 'Glipizide'],
+];
+
+export const FREQUENCIES = [
+  'once daily', 'twice daily', 'three times daily', 'four times daily',
+  'at bedtime', 'once weekly', 'as needed (SOS)', 'after every episode', 'once (stat)',
+];
+
+export const UNITS = ['mg', 'mcg', 'g', 'ml', 'IU', 'sachet', 'tablet'];
+
+export function findFormularyEntry(name) {
+  if (!name) return null;
+  const n = String(name).toLowerCase().trim();
+  return FORMULARY.find((f) => f.name.toLowerCase() === n || f.aliases.includes(n)) || null;
+}
+
+export function soundAlikeFor(drugName) {
+  const n = String(drugName || '').toLowerCase().trim();
+  for (const [a, b] of SOUND_ALIKE) {
+    if (a.toLowerCase() === n) return b;
+    if (b.toLowerCase() === n) return a;
+  }
+  return null;
+}
+
+export function normalizeUnit(u) {
+  const s = String(u || '').toLowerCase().trim();
+  if (!s) return '';
+  if (/^(mg|milligrams?)$/.test(s)) return 'mg';
+  if (/^(mcg|micrograms?|µg)$/.test(s)) return 'mcg';
+  if (/^(g|gm|grams?)$/.test(s)) return 'g';
+  if (/^(ml|millilit(re|er)s?)$/.test(s)) return 'ml';
+  if (/^(iu|units?)$/.test(s)) return 'IU';
+  if (/^sachets?$/.test(s)) return 'sachet';
+  if (/^(tablets?|tabs?)$/.test(s)) return 'tablet';
+  return s;
+}
+
+export function emptyRecord() {
+  return {
+    patient: { name: '', age: null, sex: '' },
+    complaints: [],
+    findings: [],
+    diagnosis: '',
+    medications: [],
+    advice: [],
+    followUpDays: null,
+  };
+}
+
+const str = (v) => (v == null ? '' : String(v).trim());
+const num = (v) => {
+  if (v == null || v === '') return null;
+  const n = typeof v === 'number' ? v : parseFloat(String(v));
+  return Number.isFinite(n) ? n : null;
+};
+const arr = (v) => (Array.isArray(v) ? v : []);
+
+// Coerce anything (e.g. an AI model's JSON) into the record shape the app expects.
+export function sanitizeRecord(raw) {
+  const r = emptyRecord();
+  if (!raw || typeof raw !== 'object') return r;
+  const p = raw.patient || {};
+  r.patient.name = str(p.name);
+  r.patient.age = num(p.age);
+  const sex = str(p.sex).toLowerCase();
+  r.patient.sex = sex.startsWith('m') ? 'Male' : sex.startsWith('f') ? 'Female' : '';
+  r.complaints = arr(raw.complaints)
+    .map((c) => (typeof c === 'string' ? { symptom: c, durationDays: null } : { symptom: str(c?.symptom), durationDays: num(c?.durationDays ?? c?.duration_days) }))
+    .filter((c) => c.symptom);
+  r.findings = arr(raw.findings).map(str).filter(Boolean);
+  r.diagnosis = str(raw.diagnosis);
+  r.medications = arr(raw.medications)
+    .map((m) => ({
+      drug: str(m?.drug),
+      spoken: str(m?.spoken),
+      strength: num(m?.strength),
+      unit: normalizeUnit(m?.unit),
+      unitAssumed: !!m?.unitAssumed,
+      frequency: str(m?.frequency),
+      asNeeded: !!(m?.asNeeded ?? m?.as_needed),
+      durationDays: num(m?.durationDays ?? m?.duration_days),
+      ongoing: !!m?.ongoing,
+      instructions: str(m?.instructions),
+    }))
+    .filter((m) => m.drug);
+  r.advice = arr(raw.advice).map(str).filter(Boolean);
+  r.followUpDays = num(raw.followUpDays ?? raw.follow_up_days);
+  return applyUnitAssumptions(r);
+}
+
+// If a strength was spoken without a unit but matches a common strength of a known drug,
+// assume the usual unit and flag it (as a warning) so the doctor checks it.
+export function applyUnitAssumptions(record) {
+  for (const m of record.medications || []) {
+    if (m.strength != null && !m.unit) {
+      const entry = findFormularyEntry(m.drug);
+      if (entry && !entry.noStrength && entry.strengths.includes(Number(m.strength))) {
+        m.unit = entry.unit;
+        m.unitAssumed = true;
+      }
+    }
+  }
+  return record;
+}
+
+function toEntryUnit(value, unit, entryUnit) {
+  if (unit === entryUnit) return value;
+  if (unit === 'g' && entryUnit === 'mg') return value * 1000;
+  if (unit === 'mcg' && entryUnit === 'mg') return value / 1000;
+  return null;
+}
+
+// Safety checks. "blocking" issues keep the Confirm button disabled; "warnings" are highlighted.
+export function validateRecord(record) {
+  const blocking = [];
+  const warnings = [];
+  const p = record.patient || {};
+  if (!str(p.name)) blocking.push({ field: 'patient.name', message: 'Patient name is missing', ask: 'What is the patient name?' });
+  if (p.age == null || p.age === '') warnings.push({ field: 'patient.age', message: 'Age not given' });
+  const meds = record.medications || [];
+  if (!meds.length) warnings.push({ field: 'medications', message: 'No medicines in this record' });
+
+  meds.forEach((m, i) => {
+    const name = m.drug || `Medicine ${i + 1}`;
+    const entry = findFormularyEntry(m.drug);
+    const needsStrength = !(entry && entry.noStrength);
+    if (!str(m.drug)) blocking.push({ field: `med.${i}.drug`, medIndex: i, message: `Medicine ${i + 1}: name missing`, ask: `Which medicine is number ${i + 1}?` });
+    if (needsStrength && (m.strength == null || m.strength === '')) {
+      blocking.push({ field: `med.${i}.strength`, medIndex: i, message: `${name}: strength missing`, ask: `What strength for ${name}?` });
+    } else if (needsStrength && !m.unit) {
+      blocking.push({ field: `med.${i}.unit`, medIndex: i, message: `${name}: unit missing (mg, ml…)`, ask: `${name} ${m.strength}, in milligrams or ml?` });
+    }
+    if (!str(m.frequency) && !m.asNeeded) blocking.push({ field: `med.${i}.frequency`, medIndex: i, message: `${name}: how often is missing`, ask: `How often should ${name} be taken?` });
+    if (!m.asNeeded && !m.ongoing && !(Number(m.durationDays) > 0)) {
+      blocking.push({ field: `med.${i}.duration`, medIndex: i, message: `${name}: duration missing`, ask: `Duration for ${name}?` });
+    }
+    if (m.unitAssumed && m.unit) warnings.push({ field: `med.${i}.unit`, medIndex: i, message: `${name}: unit not spoken, assumed ${m.unit}` });
+    if (entry && needsStrength && m.strength != null && m.unit && entry.strengths.length) {
+      const v = toEntryUnit(Number(m.strength), m.unit, entry.unit);
+      if (v != null && !entry.strengths.includes(v)) {
+        warnings.push({ field: `med.${i}.strength`, medIndex: i, message: `${name} ${m.strength} ${m.unit} is unusual (common: ${entry.strengths.join(', ')} ${entry.unit})` });
+      }
+    }
+    const alike = soundAlikeFor(entry ? entry.name : m.drug);
+    if (alike) warnings.push({ field: `med.${i}.drug`, medIndex: i, message: `${name} sounds like ${alike}: check the drug name` });
+  });
+  return { ok: blocking.length === 0, blocking, warnings };
+}
+
+// ---------- formatting ----------
+export function plural(n, word) {
+  return `${n} ${word}${Number(n) === 1 ? '' : 's'}`;
+}
+
+export function formatDays(n) {
+  const d = Number(n);
+  if (!(d > 0)) return '';
+  if (d % 30 === 0 && d >= 30) return plural(d / 30, 'month');
+  if (d % 7 === 0 && d >= 7) return plural(d / 7, 'week');
+  return plural(d, 'day');
+}
+
+export function formatDose(m) {
+  if (m.strength == null || m.strength === '') return '—';
+  return `${m.strength} ${m.unit || ''}`.trim();
+}
+
+export function formatFrequency(m) {
+  if (m.frequency && m.asNeeded && !/needed|episode/.test(m.frequency)) return `${m.frequency}, if needed`;
+  return m.frequency || (m.asNeeded ? 'as needed (SOS)' : '—');
+}
+
+export function formatDuration(m) {
+  if (m.ongoing) return 'continue';
+  if (Number(m.durationDays) > 0) return formatDays(m.durationDays);
+  return m.asNeeded ? 'as needed' : '—';
+}
+
+const SPOKEN_UNITS = { mg: 'milligrams', mcg: 'micrograms', g: 'grams', ml: 'ml', IU: 'units', sachet: 'sachet', tablet: 'tablet' };
+
+export function addDays(date, days) {
+  const d = new Date(date);
+  d.setDate(d.getDate() + Number(days));
+  return d;
+}
+
+export function formatDate(date) {
+  return new Date(date).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
+}
+
+function sentenceCase(s) {
+  return s ? s.charAt(0).toUpperCase() + s.slice(1) : s;
+}
+
+// The short summary read aloud before the doctor confirms.
+export function buildReadBack(record, validation = validateRecord(record)) {
+  const parts = [];
+  const p = record.patient || {};
+  parts.push([p.name || 'Patient name not given', p.age != null ? String(p.age) : ''].filter(Boolean).join(', '));
+
+  const groups = new Map();
+  for (const c of record.complaints || []) {
+    const key = c.durationDays || 0;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(c.symptom.toLowerCase());
+  }
+  for (const [days, symptoms] of groups) {
+    parts.push(sentenceCase(symptoms.join(' and ')) + (days ? `, ${formatDays(days)}` : ''));
+  }
+  if (record.findings?.length) parts.push(record.findings.join(', '));
+  if (record.diagnosis) parts.push(`Diagnosis: ${record.diagnosis}`);
+
+  for (const m of record.medications || []) {
+    const bits = [m.drug];
+    if (m.strength != null) bits.push(`${m.strength} ${SPOKEN_UNITS[m.unit] || m.unit || ''}`.trim());
+    const freq = formatFrequency(m);
+    if (freq !== '—') bits.push(freq.replace('(SOS)', '').trim());
+    if (m.ongoing) bits.push('continue');
+    else if (Number(m.durationDays) > 0) bits.push(`for ${formatDays(m.durationDays)}`);
+    if (m.instructions && !freq.includes(m.instructions)) bits.push(m.instructions);
+    parts.push(bits.join(', '));
+  }
+  if (record.followUpDays) parts.push(`Review in ${formatDays(record.followUpDays)}`);
+  if (validation.ok) parts.push('Say Confirm to save');
+  else {
+    const n = validation.blocking.length;
+    parts.push(`${n > 1 ? `${n} details are missing. ` : ''}${validation.blocking[0].ask}`);
+  }
+  return parts.filter(Boolean).join('. ').replace(/\.\./g, '.') + (validation.ok ? '.' : '');
+}
+
+// Plain-text prescription for "Copy as text" (e.g. to paste into WhatsApp or an HMIS).
+export function buildRxText(record, settings = {}) {
+  const p = record.patient || {};
+  const when = new Date(record.confirmedAt || Date.now());
+  const lines = [];
+  lines.push(`${settings.clinicName || 'Clinic'}: ${settings.doctorName || ''}${settings.registrationNo ? ` (Reg. ${settings.registrationNo})` : ''}`.trim());
+  lines.push(`Date: ${formatDate(when)}`);
+  lines.push(`Patient: ${p.name || '—'}${p.age != null ? `, ${p.age} yrs` : ''}${p.sex ? `, ${p.sex}` : ''}`);
+  if (record.complaints?.length) lines.push(`Complaints: ${record.complaints.map((c) => c.symptom + (c.durationDays ? ` (${formatDays(c.durationDays)})` : '')).join(', ')}`);
+  if (record.findings?.length) lines.push(`Findings: ${record.findings.join(', ')}`);
+  if (record.diagnosis) lines.push(`Diagnosis: ${record.diagnosis}`);
+  lines.push('Rx:');
+  (record.medications || []).forEach((m, i) => {
+    lines.push(`${i + 1}. ${m.drug} ${formatDose(m) === '—' ? '' : formatDose(m)}: ${formatFrequency(m)}, ${formatDuration(m)}${m.instructions ? `, ${m.instructions}` : ''}`.replace(/\s+/g, ' '));
+  });
+  if (record.advice?.length) lines.push(`Advice: ${record.advice.join('; ')}`);
+  if (record.followUpDays) lines.push(`Follow-up: ${formatDate(addDays(when, record.followUpDays))} (in ${formatDays(record.followUpDays)})`);
+  return lines.join('\n');
+}

@@ -1,0 +1,18 @@
+# Start VaaniScribe with one command:
+#   docker compose up --build
+# then open http://localhost:3000 in Chrome or Edge.
+#
+# No API key is needed: the app runs its on-device parser and shows "AI key not set".
+# Optional: to try AI extraction, create a .env file next to this one (see .env.example).
+services:
+  vaaniscribe:
+    build: .
+    image: vaaniscribe:latest
+    ports:
+      - "3000:3000"
+    environment:
+      PORT: "3000"
+      LLM_API_KEY: "${LLM_API_KEY:-}"
+      LLM_BASE_URL: "${LLM_BASE_URL:-https://api.openai.com/v1}"
+      LLM_MODEL: "${LLM_MODEL:-gpt-4o-mini}"
+    restart: unless-stopped

@@ -1,0 +1,515 @@
+// VaaniScribe: on-device extraction. No network, no API key.
+// Turns a spoken consultation summary in English, Hindi + English or Telugu + English
+// into a structured record that the doctor reviews before anything is saved.
+
+import { FORMULARY, emptyRecord, applyUnitAssumptions, normalizeUnit } from './clinical.js';
+
+// ---------- vocabulary ----------
+const DAY_UNITS = 'days?|din|dino|dinon|roju|rojulu|rojula';
+const WEEK_UNITS = 'weeks?|wks?|hafte|hafta|haftey|haftay|vaaram|varam|varalu|vaaralu|varala';
+const MONTH_UNITS = 'months?|mahine|mahina|nelalu|nela|nelala';
+const TIME_UNITS = `${DAY_UNITS}|${WEEK_UNITS}|${MONTH_UNITS}`;
+const COUNT_UNITS = 'baar|bar|sarlu|sarle|times';
+const AGE_UNITS = 'years?\\s*old|years?|yrs?|y/o|saal|sal|varsham|samvatsaralu|ella|endlu';
+
+const EN_UNITS = {
+  zero: 0, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9,
+  ten: 10, eleven: 11, twelve: 12, thirteen: 13, fourteen: 14, fifteen: 15, sixteen: 16,
+  seventeen: 17, eighteen: 18, nineteen: 19,
+};
+const EN_TENS = { twenty: 20, thirty: 30, forty: 40, fifty: 50, sixty: 60, seventy: 70, eighty: 80, ninety: 90 };
+const EN_WORDS = [...Object.keys(EN_UNITS), ...Object.keys(EN_TENS), 'hundred', 'thousand'].join('|');
+const EN_NUMBER_RE = new RegExp(`\\b(?:${EN_WORDS})(?:(?:\\s+|-)(?:and\\s+)?(?:${EN_WORDS}))*\\b`, 'gi');
+
+// Hindi and Telugu number words are only converted when a unit follows ("do din", "rendu rojulu"),
+// so everyday words like "do" are left alone.
+const IN_NUMBERS = {
+  ek: 1, do: 2, teen: 3, char: 4, chaar: 4, paanch: 5, panch: 5, chhe: 6, chhah: 6, saat: 7, aath: 8, nau: 9, das: 10,
+  okati: 1, oka: 1, rendu: 2, moodu: 3, mudu: 3, naalugu: 4, nalugu: 4, aidu: 5, ayidu: 5, aaru: 6, edu: 7,
+  enimidi: 8, tommidi: 9, padi: 10,
+};
+const IN_NUMBER_RE = new RegExp(`\\b(${Object.keys(IN_NUMBERS).join('|')})\\s+(${TIME_UNITS}|${COUNT_UNITS}|${AGE_UNITS})\\b`, 'gi');
+
+const WEEK_RE = new RegExp(`^(?:${WEEK_UNITS})$`, 'i');
+const MONTH_RE = new RegExp(`^(?:${MONTH_UNITS})$`, 'i');
+export function unitToDays(u) {
+  if (WEEK_RE.test(u)) return 7;
+  if (MONTH_RE.test(u)) return 30;
+  return 1;
+}
+
+function wordsToNumber(phrase) {
+  const words = phrase.toLowerCase().split(/[\s-]+/).filter((w) => w && w !== 'and');
+  // Doses are often read colloquially: "six fifty" = 650, "two fifty" = 250.
+  if (words.length === 2 && EN_UNITS[words[0]] > 0 && words[1] in EN_TENS) {
+    return EN_UNITS[words[0]] * 100 + EN_TENS[words[1]];
+  }
+  let total = 0;
+  let current = 0;
+  for (const w of words) {
+    if (w in EN_UNITS) current += EN_UNITS[w];
+    else if (w in EN_TENS) current += EN_TENS[w];
+    else if (w === 'hundred') current = (current || 1) * 100;
+    else if (w === 'thousand') { total += (current || 1) * 1000; current = 0; }
+  }
+  return total + current;
+}
+
+export function normalizeText(input) {
+  let t = ` ${String(input || '')} `;
+  t = t.replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/ /g, ' ').replace(/×/g, ' x ');
+  t = t.replace(EN_NUMBER_RE, (m) => String(wordsToNumber(m)));
+  t = t.replace(IN_NUMBER_RE, (m, w, unit) => `${IN_NUMBERS[w.toLowerCase()]} ${unit}`);
+  t = t.replace(/\bfor\s+an?\s+(week|month|day)\b/gi, 'for 1 $1');
+  t = t.replace(/(\d)(mg|mcg|ml|iu|gm|g)\b/gi, '$1 $2');
+  return t.replace(/\s+/g, ' ').trim();
+}
+
+// ---------- medicine attributes ----------
+const FREQ_RULES = [
+  { re: /\b(?:after every (?:episode|loose (?:motion|stool)|vomit(?:ing)?|stool)|har (?:baar|dast|ulti) ke baad)\b/i, out: { frequency: 'after every episode', asNeeded: true } },
+  { re: /\b(?:once (?:a|per) week|once weekly|weekly|hafte mein ek baar|1 hafte mein 1 baar|vaaraniki okasari)\b/i, out: { frequency: 'once weekly' } },
+  { re: /\b(?:sos|s\.o\.s|prn|as needed|as required|when needed|if needed|when required|if required|whenever needed|zaroorat (?:ho )?(?:to|par)|zarurat (?:ho )?(?:to|par)|avasaram (?:aite|ayite)|avasaramaite)\b/i, out: { asNeeded: true } },
+  { re: /\b(?:qid|q\.i\.d|qds|four times(?: a| per)? day|four times daily|4 times(?: a| per)? day|4 times daily|4 (?:baar|bar|sarlu))\b/i, out: { frequency: 'four times daily' } },
+  { re: /\b(?:tds|t\.d\.s|tid|t\.i\.d|thrice(?: a day| daily)?|three times(?: a| per)? day|three times daily|3 times(?: a| per)? day|3 times daily|3 (?:baar|bar|sarlu))\b/i, out: { frequency: 'three times daily' } },
+  { re: /\b(?:bd|b\.d|bid|b\.i\.d|twice(?: a day| daily)?|two times(?: a| per)? day|2 times(?: a| per)? day|2 times daily|2 (?:baar|bar|sarlu)|morning and (?:night|evening))\b/i, out: { frequency: 'twice daily' } },
+  { re: /\b(?:hs|h\.s|at bed ?time|bed ?time|at night|raat ko|raatri|once at night)\b/i, out: { frequency: 'at bedtime' } },
+  { re: /\b(?:od|o\.d|once(?: a| per)? day|once daily|daily once|one time(?: a| per)? day|1 (?:baar|bar|sarlu)|roju okasari|okasari|once|daily)\b/i, out: { frequency: 'once daily' } },
+  { re: /\b(?:stat|immediately)\b/i, out: { frequency: 'once (stat)' } },
+];
+
+const INSTR_RULES = [
+  { re: /\b(?:after food|after meals?|after eating|after breakfast|after lunch|after dinner|p\.?c|khane ke baad|khana khane ke baad|bhojanam tarvata|bhojanam taruvata|tinna tarvata|annam tinna tarvata)\b/i, text: 'after food' },
+  { re: /\b(?:before food|before meals?|before breakfast|empty stomach|a\.?c|khane se pehle|khali pet|bhojanam mundu|tinadaniki mundu|parakadupuna)\b/i, text: 'before food' },
+  { re: /\b(?:after every (?:episode|loose (?:motion|stool)|vomit(?:ing)?|stool)|har (?:baar|dast|ulti) ke baad)\b/i, text: 'after every episode' },
+];
+
+const DURATION_RE = new RegExp(`(?:\\b(?:for|x|into|till|upto|up to)\\s*)?(\\d+(?:\\.\\d+)?)\\s*(${TIME_UNITS})\\b`, 'i');
+const DURATION_RE_G = new RegExp(DURATION_RE.source, 'gi');
+const COUNT_RE_G = new RegExp(`\\d+\\s*(?:${COUNT_UNITS})\\b`, 'gi');
+const ONGOING_RE = /\b(?:continue|continued|continuing|jaari|jari|ongoing|long[\s-]?term|life ?long|till next visit|until (?:next )?review|till review|regularly)\b/i;
+const CORRECTION_RE = /\b(?:no|nahi|nahin|nai|kaadu|kadu|sorry|make it|change(?: it)? to|i mean|actually|correction|scratch that)\b/i;
+const STRENGTH_RE = /(?<![\w.])(\d+(?:\.\d+)?)\s*(mg|milligrams?|mcg|micrograms?|µg|gm|grams?|g|ml|millilit(?:re|er)s?|iu|units?)?(?![\w.])/gi;
+const DOSING_PATTERN_RE = /(?<![\w.-])([012])\s*-\s*([012])\s*-\s*([012])(?![\w.-])/;
+const FREQ_BY_COUNT = { 1: 'once daily', 2: 'twice daily', 3: 'three times daily', 4: 'four times daily' };
+
+function addInstruction(med, text) {
+  if (!text) return;
+  const parts = med.instructions ? med.instructions.split(', ') : [];
+  if (!parts.includes(text)) parts.push(text);
+  med.instructions = parts.join(', ');
+}
+
+function pickStrength(text) {
+  const cleaned = text.replace(DURATION_RE_G, ' ').replace(COUNT_RE_G, ' ');
+  const candidates = [];
+  STRENGTH_RE.lastIndex = 0;
+  let m;
+  while ((m = STRENGTH_RE.exec(cleaned))) candidates.push({ value: Number(m[1]), unit: m[2] ? normalizeUnit(m[2]) : '' });
+  if (!candidates.length) return { value: null, unit: '' };
+  const corrected = candidates.length > 1 && CORRECTION_RE.test(cleaned);
+  const chosen = corrected ? candidates[candidates.length - 1] : candidates[0];
+  const unit = chosen.unit || candidates.find((c) => c.unit)?.unit || '';
+  return { value: chosen.value, unit };
+}
+
+const titleCase = (s) => String(s || '').toLowerCase().replace(/(^|[\s'-])([a-z])/g, (m, p, c) => p + c.toUpperCase());
+
+export function parseMedication(entry, spoken, segment) {
+  let work = ` ${segment} `;
+  const med = {
+    drug: entry ? entry.name : titleCase(spoken),
+    spoken: String(spoken || '').trim(),
+    strength: null, unit: '', unitAssumed: false,
+    frequency: '', asNeeded: false,
+    durationDays: null, ongoing: false,
+    instructions: '',
+  };
+  const pattern = work.match(DOSING_PATTERN_RE);
+  if (pattern) {
+    const doses = [pattern[1], pattern[2], pattern[3]].map(Number);
+    med.frequency = FREQ_BY_COUNT[doses.reduce((a, b) => a + b, 0)] || '';
+    work = work.replace(pattern[0], ' ');
+  }
+  for (const rule of FREQ_RULES) {
+    if (!rule.re.test(work)) continue;
+    if (rule.out.asNeeded) med.asNeeded = true;
+    if (rule.out.frequency && !med.frequency) med.frequency = rule.out.frequency;
+  }
+  const d = work.match(DURATION_RE);
+  if (d) med.durationDays = Math.round(Number(d[1]) * unitToDays(d[2]));
+  if (ONGOING_RE.test(work)) med.ongoing = true;
+  for (const rule of INSTR_RULES) if (rule.re.test(work)) addInstruction(med, rule.text);
+  if (med.instructions.includes('after every episode')) med.instructions = 'after every episode';
+  const s = pickStrength(work);
+  med.strength = s.value;
+  med.unit = s.unit;
+  if (med.asNeeded && !med.frequency) med.frequency = 'as needed (SOS)';
+  return med;
+}
+
+// ---------- finding medicines in the transcript ----------
+const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const ALIAS_RES = FORMULARY
+  .flatMap((entry) => [entry.name.toLowerCase(), ...entry.aliases].map((alias) => ({ alias, entry })))
+  .sort((a, b) => b.alias.length - a.alias.length)
+  .map(({ alias, entry }) => ({ re: new RegExp(`(?<![\\w-])${escapeRe(alias)}(?![\\w-])`, 'gi'), entry }));
+
+const NON_DRUG_WORDS = new Set([
+  'take', 'give', 'tab', 'tabs', 'tablet', 'tablets', 'cap', 'caps', 'capsule', 'capsules', 'syrup', 'syp', 'inj',
+  'injection', 'prescribe', 'start', 'add', 'dose', 'then', 'also', 'daily', 'once', 'twice', 'with', 'review',
+  'after', 'before', 'every', 'plus', 'change', 'make', 'continue', 'patient', 'sugar', 'level', 'levels',
+  'fasting', 'random', 'weight', 'temperature', 'temp', 'pulse', 'blood', 'pressure', 'glucose', 'about', 'around',
+]);
+const UNKNOWN_DRUG_RE = /(?<![\w-])([a-z][a-z-]{3,})\s+(\d+(?:\.\d+)?)\s*(mg|mcg|gm|g|ml|iu)\b/gi;
+
+export function findMedicationMentions(text) {
+  const found = [];
+  for (const { re, entry } of ALIAS_RES) {
+    re.lastIndex = 0;
+    let m;
+    while ((m = re.exec(text))) found.push({ index: m.index, end: m.index + m[0].length, entry, spoken: m[0] });
+  }
+  UNKNOWN_DRUG_RE.lastIndex = 0;
+  let u;
+  while ((u = UNKNOWN_DRUG_RE.exec(text))) {
+    const word = u[1].toLowerCase();
+    if (NON_DRUG_WORDS.has(word)) continue;
+    found.push({ index: u.index, end: u.index + u[1].length, entry: null, spoken: u[1] });
+  }
+  found.sort((a, b) => a.index - b.index || b.end - a.end);
+  const result = [];
+  for (const f of found) {
+    const last = result[result.length - 1];
+    if (last && f.index < last.end) continue; // overlapping mention: keep the longer, earlier one
+    result.push(f);
+  }
+  return result;
+}
+
+const MED_ATTR_TEST = /\d|\b(?:sos|prn|od|bd|bid|tds|tid|qid|hs|once|twice|thrice|daily|weekly|times|baar|sarlu|days?|weeks?|din|hafte|rojulu|after food|before food|khane|bhojanam|continue|jaari|jari|ongoing|no|nahi|nahin|kaadu|sorry|make it|stat|tablet|tab|cap|syrup|mg|ml|morning|night|episode|empty stomach|cheyyandi|karein|lena|lein)\b/i;
+const CLAUSE_SPLIT = /[;,]|\.\s+(?=[A-Za-z])/;
+
+function splitMedicationSegment(seg) {
+  const clauses = seg.split(CLAUSE_SPLIT);
+  const own = [clauses[0]];
+  const leftovers = [];
+  let stillMedicine = true;
+  for (let i = 1; i < clauses.length; i++) {
+    const c = clauses[i];
+    if (stillMedicine && (!c.trim() || MED_ATTR_TEST.test(c))) own.push(c);
+    else {
+      stillMedicine = false;
+      if (c.trim()) leftovers.push(c.trim());
+    }
+  }
+  return { own: own.join(', '), leftovers };
+}
+
+// ---------- patient, complaints, findings ----------
+const SYMPTOMS = [
+  ['Dry cough', /\b(?:dry cough|sukhi khansi|sookhi khansi|sukhi khaansi|podi dagu)\b/i],
+  ['Cough', /\b(?:cough|coughing|khansi|khaansi|dagu)\b/i],
+  ['Fever', /\b(?:fever|feverish|bukhar|bukhaar|jwaram|jvaram|jvaramu)\b/i],
+  ['Cold / runny nose', /\b(?:cold|runny nose|running nose|nazla|zukaam|jukam|jalubu)\b/i],
+  ['Headache', /\b(?:headache|head ache|sir dard|sar dard|sir mein dard|sar mein dard|tala noppi|talanoppi)\b/i],
+  ['Abdominal pain', /\b(?:stomach pain|stomach ache|abdominal pain|abdomen pain|tummy pain|pet dard|pet mein dard|pait dard|kadupu noppi|kadupunoppi)\b/i],
+  ['Vomiting', /\b(?:vomiting|vomit|vomits|ulti|ultiyan|ultee|vanthulu|vaanthulu|vanti|vaanti)\b/i],
+  ['Loose motions', /\b(?:loose motions?|loose stools?|diarrh(?:o)?ea|dast|daast|virechanalu|virochanalu)\b/i],
+  ['Nausea', /\b(?:nausea|nauseous|ji machalna|jee machlana|vikaram)\b/i],
+  ['Body ache', /\b(?:body ache|body pain|bodyache|badan dard|badan mein dard|olu noppulu|ollu noppulu|vollu noppulu)\b/i],
+  ['Sore throat', /\b(?:sore throat|throat pain|gale mein dard|gala dard|gala kharab|gonthu noppi|gontu noppi)\b/i],
+  ['Breathlessness', /\b(?:breathlessness|shortness of breath|breathing difficulty|difficulty breathing|saans phoolna|saans ki takleef|aayasam|ayasam)\b/i],
+  ['Weakness', /\b(?:weakness|fatigue|tiredness|kamzori|kamjori|neerasam|nirasam)\b/i],
+  ['Dizziness', /\b(?:dizziness|giddiness|dizzy|chakkar|kallu tiragadam)\b/i],
+  ['Chest pain', /\b(?:chest pain|seene mein dard|chhati mein dard|chhaati mein dard|chathi noppi|chaati noppi)\b/i],
+  ['Burning urination', /\b(?:burning (?:urination|micturition)|burning while passing urine|peshab mein jalan|mootram manta|urine lo manta)\b/i],
+  ['Rash / itching', /\b(?:rash|rashes|itching|itchy|khujli|kharish|duradalu|dhuradalu)\b/i],
+  ['Joint pain', /\b(?:joint pains?|jodon mein dard|jodo mein dard|keellu noppulu|kilu noppulu)\b/i],
+  ['Acidity', /\b(?:acidity|heartburn|khatti dakar|gas trouble|gas problem)\b/i],
+  ['Back pain', /\b(?:back pain|backache|kamar dard|kamar mein dard|nadumu noppi)\b/i],
+];
+
+const LEVEL_WORDS = [
+  [/^(?:normal|theek|thik|baagundi|bagundi|ok|okay|fine)$/i, 'normal'],
+  [/^(?:high|ekkuva|ekkuvaga|ekkuva ga|zyada|jyada|badha|badha hua|raised|elevated)$/i, 'high'],
+  [/^(?:low|takkuva|thakkuva|kam|less)$/i, 'low'],
+];
+const level = (w) => (LEVEL_WORDS.find(([re]) => re.test(w.trim())) || [null, null])[1];
+
+function detectFindings(clause) {
+  const out = [];
+  let m = clause.match(/\b(?:bp|blood pressure)\s*(?:is|of)?\s*(\d{2,3})\s*(?:\/|by|over)\s*(\d{2,3})\b/i);
+  if (m) out.push(`BP ${m[1]}/${m[2]} mmHg`);
+  else if ((m = clause.match(/\b(?:bp|blood pressure)\s*(?:is|was)?\s*(normal|theek|thik|baagundi|bagundi|ok|okay|fine|high|ekkuva(?:\s*ga)?|ekkuvaga|zyada|jyada|badha(?: hua)?|raised|elevated|low|takkuva|thakkuva|kam)\b/i))) {
+    out.push(`BP ${level(m[1])}`);
+  }
+  m = clause.match(/\b(?:blood sugar|sugar|glucose)\s*(?:levels?)?\s*(?:is|are|was)?\s*(normal|theek|thik|baagundi|bagundi|ok|okay|fine|high|ekkuva(?:\s*ga)?|ekkuvaga|zyada|jyada|badha(?: hua)?|raised|elevated|low|takkuva|thakkuva|kam)\b/i);
+  if (m) out.push(`Blood sugar ${level(m[1])}`);
+  else if ((m = clause.match(/\b(?:blood sugar|sugar|glucose|rbs|fbs)\s*(?:levels?)?\s*(?:is|are|was)?\s*(\d{2,3})\b/i))) out.push(`Blood sugar ${m[1]} mg/dL`);
+  if ((m = clause.match(/\b(?:temp|temperature)\s*(?:is|was)?\s*(\d{2,3}(?:\.\d)?)\b/i))) out.push(`Temperature ${m[1]}°${Number(m[1]) > 45 ? 'F' : 'C'}`);
+  if ((m = clause.match(/\b(?:spo2|sp o2|oxygen|saturation)\s*(?:is|was)?\s*(\d{2,3})\b/i))) out.push(`SpO2 ${m[1]}%`);
+  if ((m = clause.match(/\b(?:pulse|heart rate)\s*(?:is|was)?\s*(\d{2,3})\b/i))) out.push(`Pulse ${m[1]}/min`);
+  return out;
+}
+
+function detectSymptoms(clause) {
+  const out = [];
+  let rest = clause;
+  for (const [label, re] of SYMPTOMS) {
+    const m = rest.match(re);
+    if (m) {
+      out.push({ label, at: m.index });
+      rest = rest.slice(0, m.index) + ' '.repeat(m[0].length) + rest.slice(m.index + m[0].length);
+    }
+  }
+  // Keep the order in which the doctor said them.
+  return out.sort((a, b) => a.at - b.at).map((s) => s.label);
+}
+
+const SINCE_RE = new RegExp(`(\\d+(?:\\.\\d+)?)\\s*(${TIME_UNITS})\\b`, 'i');
+function detectSince(clause) {
+  const m = clause.match(SINCE_RE);
+  if (m) return Math.round(Number(m[1]) * unitToDays(m[2]));
+  if (/\b(?:since yesterday|from yesterday|kal se|ninna nundi|ninnati nundi)\b/i.test(clause)) return 1;
+  return null;
+}
+
+const NAME_PREFIX = /^(?:patient|pt|name|naam|peru)\b\.?\s*(?:name\s*)?(?:is|hai|:|-)?\s*/i;
+const HONORIFIC_PRE = /^(?:mr|mrs|ms|miss|smt|shri|sri|shrimati|kumari|master|baby|dr)\.?\s+/i;
+const HONORIFIC_POST = /\s+(?:garu|gaaru|ji|jee|sir|madam|amma|anna|akka|bhai|bhaiya|behen|didi|aunty|uncle)$/i;
+const AGE_RE = new RegExp(`\\b(?:aged?\\s*(?:is|:)?\\s*)?(\\d{1,3})\\s*(?:${AGE_UNITS})\\b`, 'i');
+const AGE_PREFIX_RE = /\baged?\s*(?:is|:)?\s*(\d{1,3})\b/i;
+const SEX_WORDS = /\b(?:male|female|man|woman|lady|boy|girl|purush|mahila|aurat|ladka|ladki|abbayi|ammayi)\b/gi;
+const NOT_A_NAME = /^(?:and|aur|with|has|having|complains|c\/o|age|aged|years?|male|female|the|a|an|for|since|of|prescribe|start|give|review|patient|sugar|bp|levels?|no|yes|ok)$/i;
+
+function detectSex(text) {
+  if (/\b(?:female|woman|lady|girl|mahila|aurat|ladki|ammayi)\b/i.test(text)) return 'Female';
+  if (/\b(?:male|man|boy|purush|ladka|abbayi)\b/i.test(text)) return 'Male';
+  const m = text.match(/\b\d{1,3}\s*(?:years?|yrs?|y)?\s*[/,]?\s*(m|f)\b/i);
+  if (m) return m[1].toLowerCase() === 'm' ? 'Male' : 'Female';
+  return '';
+}
+
+function extractName(clause, hasPrefix) {
+  let c = clause.replace(NAME_PREFIX, '').trim().replace(HONORIFIC_PRE, '');
+  if (!hasPrefix && (detectSymptoms(c).length || detectFindings(c).length)) return { name: '', age: null, rest: clause };
+  const tokens = c.split(/\s+/);
+  const nameTokens = [];
+  let i = 0;
+  for (; i < tokens.length && nameTokens.length < 3; i++) {
+    const tok = tokens[i];
+    if (!/^[a-z][a-z.'-]*$/i.test(tok) || NOT_A_NAME.test(tok) || SEX_WORDS.test(tok)) break;
+    SEX_WORDS.lastIndex = 0;
+    nameTokens.push(tok);
+  }
+  SEX_WORDS.lastIndex = 0;
+  let name = nameTokens.join(' ').replace(HONORIFIC_POST, '').trim();
+  if (/^(?:garu|gaaru|ji|jee)$/i.test(name)) name = '';
+  let age = null;
+  const restTokens = tokens.slice(i);
+  if (restTokens[0] && /^\d{1,3}$/.test(restTokens[0]) && Number(restTokens[0]) <= 120) {
+    age = Number(restTokens.shift());
+  }
+  return { name: titleCase(name), age, rest: restTokens.join(' ') };
+}
+
+const IGNORABLE = /^(?:prescribe[ds]?|start(?:ed)?|give|given|rx|medicines?|medications?|advised|advice|plan|treatment|tab|tablets?|caps?|take|and|aur|so|ok|okay)$/i;
+
+function parseHeader(header) {
+  const patient = { name: '', age: null, sex: detectSex(header) };
+  const complaints = [];
+  const findings = [];
+  const leftovers = [];
+  let fallbackDuration = null;
+  const undated = [];
+  const clauses = header.split(CLAUSE_SPLIT).map((s) => s.trim()).filter(Boolean);
+  clauses.forEach((raw, idx) => {
+    let c = raw;
+    if (!patient.name) {
+      const hasPrefix = NAME_PREFIX.test(c);
+      if (hasPrefix || idx === 0) {
+        const r = extractName(c, hasPrefix);
+        if (r.name) {
+          patient.name = r.name;
+          if (r.age != null && patient.age == null) patient.age = r.age;
+          c = r.rest;
+        }
+      }
+    }
+    if (patient.age == null) {
+      const am = c.match(AGE_RE) || c.match(AGE_PREFIX_RE);
+      if (am && Number(am[1]) <= 120) {
+        patient.age = Number(am[1]);
+        c = c.replace(am[0], ' ');
+      } else if (/^\s*\d{1,3}\s*$/.test(c) && Number(c) <= 120 && idx <= 2) {
+        patient.age = Number(c);
+        c = '';
+      }
+    }
+    c = c.replace(SEX_WORDS, ' ').replace(/\s+/g, ' ').trim();
+    SEX_WORDS.lastIndex = 0;
+    if (!c) return;
+    const symptoms = detectSymptoms(c);
+    const fnd = detectFindings(c);
+    findings.push(...fnd);
+    const since = detectSince(c);
+    for (const s of symptoms) {
+      const item = { symptom: s, durationDays: since };
+      complaints.push(item);
+      if (since == null) undated.push(item);
+    }
+    if (!symptoms.length && since != null && fallbackDuration == null) fallbackDuration = since;
+    if (!symptoms.length && !fnd.length && !IGNORABLE.test(c)) leftovers.push(c);
+  });
+  if (fallbackDuration != null) undated.forEach((u) => { u.durationDays = fallbackDuration; });
+  const seen = new Set();
+  return {
+    patient,
+    complaints: complaints.filter((c) => (seen.has(c.symptom) ? false : seen.add(c.symptom))),
+    findings: [...new Set(findings)],
+    leftovers,
+  };
+}
+
+// ---------- follow-up, diagnosis, advice ----------
+const FOLLOW_RES = [
+  new RegExp(`\\b(?:review|follow[\\s-]?up|come back|revisit|re-?visit|recheck|check[\\s-]?up|next visit)\\s*(?:in|after|on|within)?\\s*(\\d+(?:\\.\\d+)?)\\s*(${TIME_UNITS})\\b(?:\\s*(?:ke\\s+)?(?:baad|tarvata|taruvata|later))?`, 'i'),
+  new RegExp(`\\b(\\d+(?:\\.\\d+)?)\\s*(${TIME_UNITS})\\s*(?:ke\\s+)?(?:baad|tarvata|taruvata|later)\\s*(?:review|follow[\\s-]?up|dikhayein|dikhaiye|dikhana|dikhao|aana|aaiye|aayiye|randi|raavali|ravali|come)?\\b`, 'i'),
+];
+const REVIEW_IF_RE = /\b(?:review|come back|revisit)\s+(?:earlier\s+)?if\s+([^;,.]+)/i;
+const DIAGNOSIS_RE = /\b(?:diagnosis|dx|impression|provisional diagnosis|probable|likely|suspected|looks like)\s*(?:is|:|-|of)?\s*([a-z][a-z0-9 '/-]{2,48}?)\s*(?=[;,.]|$)/i;
+const ADVICE_HINT = /\b(?:drink|water|fluids?|rest|avoid|steam|gargles?|diet|exercise|walk|sleep|salt|oily|spicy|fried|paani|pani|aaram|parhez|neellu|vishranti|warm|plenty|light food|soft diet|monitor|check sugar|check bp)\b/i;
+
+export function findFollowUp(text) {
+  for (const re of FOLLOW_RES) {
+    const m = text.match(re);
+    if (m) return { days: Math.round(Number(m[1]) * unitToDays(m[2])), match: m[0] };
+  }
+  return null;
+}
+
+const sentence = (s) => {
+  const t = String(s || '').trim().replace(/[.;,]+$/, '');
+  return t ? t.charAt(0).toUpperCase() + t.slice(1) : '';
+};
+
+function mergeDuplicateMedications(meds) {
+  const out = [];
+  for (const m of meds) {
+    const existing = out.find((x) => x.drug.toLowerCase() === m.drug.toLowerCase());
+    if (!existing) { out.push(m); continue; }
+    for (const [k, v] of Object.entries(m)) {
+      if (v !== null && v !== '' && v !== false) existing[k] = v;
+    }
+  }
+  return out;
+}
+
+// ---------- main entry point ----------
+export function parseTranscript(transcript) {
+  const record = emptyRecord();
+  let text = normalizeText(transcript);
+  if (!text) return record;
+
+  const fu = findFollowUp(text);
+  if (fu) {
+    record.followUpDays = fu.days;
+    text = text.replace(fu.match, ' ; ');
+  }
+  const advice = [];
+  const reviewIf = text.match(REVIEW_IF_RE);
+  if (reviewIf) {
+    advice.push(`Review earlier if ${reviewIf[1].trim()}`);
+    text = text.replace(reviewIf[0], ' ; ');
+  }
+  const dx = text.match(DIAGNOSIS_RE);
+  if (dx) {
+    record.diagnosis = sentence(dx[1]);
+    text = text.replace(dx[0], ' ; ');
+  }
+
+  const mentions = findMedicationMentions(text);
+  const header = text.slice(0, mentions.length ? mentions[0].index : text.length);
+  const h = parseHeader(header);
+  record.patient = h.patient;
+  record.complaints = h.complaints;
+  record.findings = h.findings;
+
+  const leftovers = [...h.leftovers];
+  const meds = mentions.map((mn, i) => {
+    const segEnd = i + 1 < mentions.length ? mentions[i + 1].index : text.length;
+    const { own, leftovers: extra } = splitMedicationSegment(text.slice(mn.end, segEnd));
+    leftovers.push(...extra);
+    return parseMedication(mn.entry, mn.spoken, own);
+  });
+  record.medications = mergeDuplicateMedications(meds);
+
+  for (const l of leftovers) if (ADVICE_HINT.test(l)) advice.push(sentence(l));
+  record.advice = [...new Set(advice)];
+  return applyUnitAssumptions(record);
+}
+
+// ---------- voice commands on the review screen ----------
+function matchMedicationIndex(spoken, record) {
+  const words = String(spoken || '').toLowerCase().split(/[^a-z]+/).filter((w) => w.length >= 3);
+  const meds = record.medications || [];
+  for (let i = 0; i < meds.length; i++) {
+    const entry = FORMULARY.find((f) => f.name === meds[i].drug);
+    const names = [meds[i].drug.toLowerCase(), ...(entry ? entry.aliases : []), (meds[i].spoken || '').toLowerCase()];
+    if (words.some((w) => names.some((n) => n && (n === w || n.split(/[^a-z]+/).includes(w) || (w.length >= 5 && n.startsWith(w)))))) return i;
+  }
+  return -1;
+}
+
+function firstMissing(record, what) {
+  return (record.medications || []).findIndex((m) => {
+    if (what === 'duration') return !m.asNeeded && !m.ongoing && !(Number(m.durationDays) > 0);
+    if (what === 'frequency') return !m.frequency && !m.asNeeded;
+    return false;
+  });
+}
+
+export function parseCommand(rawText, record) {
+  const t = normalizeText(rawText).toLowerCase();
+  if (!t) return { type: 'unknown' };
+  if (/\b(?:confirm|confirmed|save it|save|sari confirm|haan confirm)\b/.test(t)) return { type: 'confirm' };
+  if (/\b(?:discard|cancel|radd|vaddu)\b/.test(t)) return { type: 'discard' };
+  if (/\b(?:read(?: it)? back|read again|repeat|phir se|malli)\b/.test(t)) return { type: 'readback' };
+
+  let m = t.match(/\b(?:remove|delete|drop|hatao|teeseyi)\s+([a-z][a-z +-]*)/);
+  if (m) {
+    const i = matchMedicationIndex(m[1], record);
+    if (i >= 0) return { type: 'removeMed', index: i };
+  }
+  m = t.match(/\b(?:add|also add|also give)\s+(.+)/);
+  if (m) {
+    const parsed = parseTranscript(m[1]);
+    if (parsed.medications.length) return { type: 'addMeds', meds: parsed.medications };
+  }
+  const fu = findFollowUp(t);
+  if (fu) return { type: 'followUp', days: fu.days };
+
+  m = t.match(/\b(?:change|make|set)\s+(?:the\s+)?(?:dose\s+(?:of\s+)?)?([a-z][a-z +-]*?)\s+(?:to|as)\s+(\d+(?:\.\d+)?)\s*(mg|mcg|gm|g|ml|iu)?\b/);
+  if (m) {
+    let i = matchMedicationIndex(m[1], record);
+    if (i < 0 && /^(?:it|dose|that|this)$/.test(m[1].trim()) && record.medications?.length) i = record.medications.length - 1;
+    if (i >= 0) return { type: 'setStrength', index: i, value: Number(m[2]), unit: m[3] ? normalizeUnit(m[3]) : '' };
+  }
+
+  const dur = t.match(DURATION_RE);
+  const freqRule = FREQ_RULES.find((r) => r.re.test(t));
+  const named = matchMedicationIndex(t, record);
+  if (dur) {
+    let i = named;
+    if (i < 0) i = firstMissing(record, 'duration');
+    if (i >= 0) return { type: 'setDuration', index: i, days: Math.round(Number(dur[1]) * unitToDays(dur[2])) };
+  }
+  if (freqRule) {
+    let i = named;
+    if (i < 0) i = firstMissing(record, 'frequency');
+    if (i >= 0) return { type: 'setFrequency', index: i, frequency: freqRule.out.frequency || 'as needed (SOS)', asNeeded: !!freqRule.out.asNeeded };
+  }
+  if (ONGOING_RE.test(t) && named >= 0) return { type: 'setOngoing', index: named };
+  return { type: 'unknown' };
+}

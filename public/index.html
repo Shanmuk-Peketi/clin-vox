@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>VaaniScribe · voice-first prescriptions for Indian clinics</title>
+  <meta name="description" content="Speak the consultation in English, Hindi or Telugu. Get a structured, printable prescription. Saved only when you say Confirm.">
+  <meta name="theme-color" content="#0f766e">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/css/styles.css">
+  <script type="module" src="/js/app.js"></script>
+</head>
+<body>
+  <header class="topbar no-print">
+    <a class="brand" href="#" id="brand" aria-label="VaaniScribe home">
+      <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true">
+        <rect width="32" height="32" rx="9" fill="#0f766e"/>
+        <rect x="7" y="13" width="3" height="6" rx="1.5" fill="#ccfbf1"/>
+        <rect x="12" y="9" width="3" height="14" rx="1.5" fill="#fff"/>
+        <rect x="17" y="6" width="3" height="20" rx="1.5" fill="#fff"/>
+        <rect x="22" y="11" width="3" height="10" rx="1.5" fill="#ccfbf1"/>
+      </svg>
+      <span class="brand-name">Vaani<strong>Scribe</strong></span>
+    </a>
+    <div class="badges" id="badges"></div>
+    <button class="btn btn-ghost btn-sm" id="btn-settings" type="button">⚙ Settings</button>
+  </header>
+
+  <main id="app">
+    <section id="view-home" class="view" aria-label="Today's visits"></section>
+    <section id="view-capture" class="view" aria-label="Dictate consultation" hidden></section>
+    <section id="view-review" class="view" aria-label="Review record" hidden></section>
+    <section id="view-rx" class="view" aria-label="Prescription" hidden></section>
+  </main>
+
+  <dialog id="dlg-settings" aria-label="Settings"></dialog>
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  <noscript><p class="noscript">VaaniScribe needs JavaScript to run.</p></noscript>
+</body>
+</html>
