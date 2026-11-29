@@ -1,7 +1,7 @@
-// VaaniScribe: on-device storage. Visits never leave this browser.
-const VISITS_KEY = 'vaaniscribe.visits.v1';
-const SETTINGS_KEY = 'vaaniscribe.settings.v1';
-const DRAFT_KEY = 'vaaniscribe.draft.v1';
+// ClinVox: on-device storage. Visits never leave this browser.
+const VISITS_KEY = 'clinvox.visits.v1';
+const SETTINGS_KEY = 'clinvox.settings.v1';
+const DRAFT_KEY = 'clinvox.draft.v1';
 
 export const DEFAULT_SETTINGS = {
   clinicName: 'Demo Clinic',

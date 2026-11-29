@@ -23,9 +23,9 @@ services:
       # TLS_CERT: /app/certs/cert.pem
       # TLS_KEY: /app/certs/key.pem
     volumes:
-      - vaaniscribe-data:/app/data
+      - clinvox-data:/app/data
       # - ./certs:/app/certs:ro
     restart: unless-stopped
 
 volumes:
-  vaaniscribe-data:
+  clinvox-data:

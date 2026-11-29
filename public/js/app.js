@@ -1,7 +1,7 @@
-// VaaniScribe: app shell. Views: home → capture (speak) → review (check, voice commands) → prescription.
+// ClinVox: app shell. Views: home → capture (speak) → review (check, voice commands) → prescription.
 import { parseTranscript, parseCommand, mergeRecords } from './parser.js';
 import {
-  validateRecord, buildReadBack, buildRxText, sanitizeRecord, applyUnitAssumptions,
+  validateRecord, buildReadBack, buildRxText, sanitizeRecord, applyUnitAssumptions, applyRecordPatch, shiftFieldPaths,
   FREQUENCIES, UNITS, formatDose, formatFrequency, formatDuration, formatDays, formatDate, addDays,
   emptyRecord, patientHistory, normalizePhone,
 } from './clinical.js';
@@ -12,6 +12,7 @@ import {
   fetchClinic, createAppointment, updateAppointment, saveVisit, clearAll, migrateLocalVisits,
   useLocalStore, storeMode, setPin, PinRequired,
 } from './clinicApi.js';
+import { summarizeDay, visitsToCsv } from './report.js';
 
 const LANGS = [
   { code: 'en-IN', label: 'English (India)' },
@@ -126,17 +127,40 @@ function renderBadges() {
   const mode = speechMode();
   const ai = state.config.llmEnabled;
   const speech = {
-    local: ['badge-local', 'on-device', 'Speech is recognised on this device. Audio never leaves it.'],
-    cloud: ['badge-warn', 'browser cloud service', 'On-device speech is not available for this language in this browser, so the browser speech service processes the audio (it may be in the cloud). VaaniScribe never stores audio. Turn this off in Settings.'],
-    off: ['badge-warn', 'type or Wispr Flow', recognitionSupported() ? 'On-device speech is not available for this language and cloud speech is off in Settings.' : 'Use Chrome or Edge for the live mic, or dictate into the text box with Wispr Flow.'],
+    local: ['badge-local', 'Processing: Local', 'Speech is recognised on this device. Audio never leaves it.'],
+    cloud: ['badge-warn', 'Processing: Cloud (demo)', 'On-device speech is not available for this language in this browser, so the browser speech service processes the audio (it may be in the cloud). ClinVox never stores audio. Turn this off in Settings.'],
+    off: ['badge-warn', 'Speech: type or Wispr Flow', recognitionSupported() ? 'On-device speech is not available for this language and cloud speech is off in Settings.' : 'Use Chrome or Edge for the live mic, or dictate into the text box with Wispr Flow.'],
   }[mode];
   $('#badges').innerHTML = `
-    <span class="badge ${speech[0]}" title="${esc(speech[2])}">🎙 Speech: ${speech[1]}</span>
-    <span class="badge ${ai ? 'badge-ai' : 'badge-local'}" title="${esc(state.config.message)}">🧠 Extraction: ${ai ? `AI · ${esc(state.config.model)}` : 'on-device · AI key not set'}</span>
-    <span class="badge ${ai ? 'badge-warn' : 'badge-local'}" title="${ai ? 'Records stay in the clinic (this VaaniScribe server). The transcript text, never audio, is sent to the AI model for extraction.' : 'Records stay in the clinic, on this VaaniScribe server. Nothing is sent to any cloud.'}">🔒 ${ai ? 'Records in the clinic · text sent to AI' : 'Records stay in the clinic'}</span>`;
+    <span class="badge ${speech[0]}" title="${esc(speech[2])}">🎙 ${speech[1]}</span>
+    <span class="badge ${ai ? 'badge-ai' : 'badge-local'}" title="${esc(state.config.message)}">🧠 Extraction: ${ai ? `AI · ${esc(state.config.model)}` : 'Local · AI key not set'}</span>
+    <span class="badge ${ai ? 'badge-warn' : 'badge-local'}" title="${ai ? 'Records stay in the clinic (this ClinVox server). The transcript text, never audio, is sent to the AI model for extraction.' : 'Records stay in the clinic, on this ClinVox server. Nothing is sent to any cloud.'}">🔒 ${ai ? 'Records in the clinic · text sent to AI' : 'Records stay in the clinic'}</span>`;
 }
 
 // ---------- home ----------
+// Structured OPD data for the clinic or health department (Activity 3): today's numbers + CSV export.
+function opdSummary() {
+  if (!state.visits.length) return '';
+  const s = summarizeDay(state.visits);
+  const list = (items) => (items.length
+    ? items.slice(0, 5).map((x) => `<span class="chip">${esc(x.name)}<strong class="chip-count">${x.count}</strong></span>`).join(' ')
+    : '<span class="muted">None yet today</span>');
+  return `<div class="card opd-summary">
+      <div class="card-head"><h2>OPD summary · today</h2><button class="btn btn-ghost btn-sm" id="btn-csv" type="button">Export CSV (all visits)</button></div>
+      <div class="opd-stats">
+        <div class="stat"><strong>${s.visits}</strong><span>visits confirmed</span></div>
+        <div class="stat"><strong>${s.confirmedByVoice}</strong><span>confirmed by voice</span></div>
+        <div class="stat"><strong>${s.medicines}</strong><span>medicines prescribed</span></div>
+        <div class="stat"><strong>${s.followUps}</strong><span>follow-ups booked</span></div>
+      </div>
+      <div class="opd-lists">
+        <p><span class="rx-label">Top complaints</span>${list(s.topComplaints)}</p>
+        <p><span class="rx-label">Medicines</span>${list(s.topMedicines)}</p>
+      </div>
+      <p class="muted small">Structured OPD data for the clinic or health department. The CSV is created on this device and is not uploaded.</p>
+    </div>`;
+}
+
 function visitRow(v) {
   const meds = (v.medications || []).map((m) => m.drug).join(', ') || 'No medicines';
   const isToday = new Date(v.confirmedAt).toDateString() === new Date().toDateString();
@@ -318,6 +342,7 @@ function renderDoctorHome() {
       <div class="card-head"><h2>Today's prescriptions</h2><span class="muted" id="rx-count"></span></div>
       <div id="rx-list"></div>
     </div>
+    <div id="opd-summary"></div>
     ${searchCard()}`;
   $('#btn-walkin').onclick = startNew;
   $('#btn-callnext').onclick = () => { const next = queueInfo().waiting[0]; if (next) startConsult(next); };
@@ -327,6 +352,11 @@ function renderDoctorHome() {
 function bindHomeCommon() {
   $('#btn-resume')?.addEventListener('click', () => show('review'));
   $('#view-home').onclick = (e) => {
+    if (e.target.closest('#btn-csv')) {
+      download(`clinvox-opd-visits-${localDate()}.csv`, visitsToCsv(state.visits), 'text/csv;charset=utf-8');
+      toast('CSV of confirmed visits downloaded.', 'ok');
+      return;
+    }
     const start = e.target.closest('[data-start]');
     if (start) { const a = state.appointments.find((x) => x.id === start.dataset.start); if (a) startConsult(a); return; }
     const open = e.target.closest('[data-open-visit], [data-visit]');
@@ -378,6 +408,8 @@ function updateDesk() {
     $('#rx-count').textContent = `${todays.length} today`;
     bindClearAll();
   }
+  const opd = $('#opd-summary');
+  if (opd) opd.innerHTML = opdSummary();
 }
 
 function updateWaitTimes() {
@@ -877,6 +909,7 @@ function onFieldInput(e) {
   if (path === 'findingsText') d.findings = value.split(',').map((s) => s.trim()).filter(Boolean);
   else if (path === 'adviceText') d.advice = value.split('\n').map((s) => s.trim()).filter(Boolean);
   else setPath(d, path, value);
+  clearUnclear(path === 'findingsText' ? 'findings' : path === 'adviceText' ? 'advice' : path);
   persistDraft();
 
   const m = path.match(/^medications\.(\d+)\.(\w+)$/);
@@ -914,9 +947,9 @@ function bindReview() {
       return;
     }
     const rm = e.target.closest('[data-remove-med]');
-    if (rm) { state.draft.medications.splice(Number(rm.dataset.removeMed), 1); renderReview(); return; }
+    if (rm) { removeItem('medications', Number(rm.dataset.removeMed)); renderReview(); return; }
     const rc = e.target.closest('[data-remove-complaint]');
-    if (rc) { state.draft.complaints.splice(Number(rc.dataset.removeComplaint), 1); renderReview(); }
+    if (rc) { removeItem('complaints', Number(rc.dataset.removeComplaint)); renderReview(); }
   });
   const back = $('#btn-back');
   if (back) back.onclick = () => { state.appendMode = false; state.flow = state.draft.kind === 'intake' ? 'intake' : 'consult'; state.transcript = state.draft.transcript; show('capture'); };
@@ -938,6 +971,28 @@ function fieldToPath(field) {
   return key ? `medications.${m[1]}.${key}` : null;
 }
 
+// Fields the AI model marked as missing or unclear, e.g. "medications.0.durationDays".
+function clearUnclear(path) {
+  const d = state.draft;
+  if (d?.missingOrUnclear?.length) d.missingOrUnclear = d.missingOrUnclear.filter((p) => p !== path);
+}
+
+function removeItem(collection, index) {
+  const d = state.draft;
+  const [removed] = d[collection].splice(index, 1);
+  d.missingOrUnclear = shiftFieldPaths(d.missingOrUnclear, collection, index);
+  return removed;
+}
+
+const UNCLEAR_LABELS = { durationDays: 'duration', followUpDays: 'follow-up', frequency: 'how often' };
+function unclearLabel(d, path) {
+  const parts = path.split('.');
+  const field = UNCLEAR_LABELS[parts[parts.length - 1]] || parts[parts.length - 1];
+  if (parts[0] === 'medications') return `${d.medications[Number(parts[1])]?.drug || `Medicine ${Number(parts[1]) + 1}`} ${field}`;
+  if (parts[0] === 'complaints') return `${d.complaints[Number(parts[1])]?.symptom || 'Complaint'} ${field}`;
+  return parts[0] === 'patient' ? `patient ${field}` : field;
+}
+
 function updateIssues() {
   const d = state.draft;
   if (!d) return null;
@@ -947,6 +1002,14 @@ function updateIssues() {
     const path = fieldToPath(field);
     if (path) $(`#record-form [data-path="${path}"]`)?.classList.add(cls);
   };
+  const unclear = (d.missingOrUnclear || []).filter((p) => {
+    const m = p.match(/^(medications|complaints)\.(\d+)\./);
+    return !m || Number(m[2]) < d[m[1]].length; // ignore paths to items that no longer exist
+  });
+  unclear.forEach((p) => {
+    const formPath = p === 'findings' ? 'findingsText' : p === 'advice' ? 'adviceText' : p;
+    $(`#record-form [data-path="${formPath}"]`)?.classList.add('is-warn');
+  });
   v.warnings.forEach((w) => mark(w.field, 'is-warn'));
   v.blocking.forEach((b) => mark(b.field, 'is-missing'));
   const box = $('#issues');
@@ -956,7 +1019,8 @@ function updateIssues() {
       : `<div class="issue issue-ok">✔ Ready to save. ${v.warnings.length ? 'Check the warnings below, then say “Save”.' : 'Say “Save” to send it to the nurse for printing.'}</div>`;
     box.innerHTML = ok
       + v.blocking.map((b) => `<div class="issue issue-block">✖ ${esc(b.message)}</div>`).join('')
-      + v.warnings.map((w) => `<div class="issue issue-warn">⚠ ${esc(w.message)}</div>`).join('');
+      + v.warnings.map((w) => `<div class="issue issue-warn">⚠ ${esc(w.message)}</div>`).join('')
+      + (unclear.length ? `<div class="issue issue-warn">⚠ The AI model was unsure about: ${esc(unclear.map((p) => unclearLabel(d, p)).join(', '))}. Please check.</div>` : '');
   }
   for (const btn of [$('#btn-confirm'), $('#btn-confirm-print')]) {
     if (!btn) continue;
@@ -1094,6 +1158,8 @@ function handleCommand(text) {
     }
     case 'setStrength': {
       const m = d.medications[cmd.index];
+      clearUnclear(`medications.${cmd.index}.strength`);
+      if (cmd.unit) clearUnclear(`medications.${cmd.index}.unit`);
       m.strength = cmd.value;
       if (cmd.unit) { m.unit = cmd.unit; m.unitAssumed = false; } else applyUnitAssumptions(d);
       reply = `${m.drug} set to ${m.strength} ${m.unit}`.trim();
@@ -1101,6 +1167,7 @@ function handleCommand(text) {
     }
     case 'setDuration': {
       const m = d.medications[cmd.index];
+      clearUnclear(`medications.${cmd.index}.durationDays`);
       m.durationDays = cmd.days;
       m.ongoing = false;
       reply = `${m.drug} for ${formatDays(cmd.days)}`;
@@ -1108,6 +1175,7 @@ function handleCommand(text) {
     }
     case 'setFrequency': {
       const m = d.medications[cmd.index];
+      clearUnclear(`medications.${cmd.index}.frequency`);
       if (cmd.asNeeded) m.asNeeded = true;
       if (cmd.frequency) m.frequency = cmd.frequency;
       reply = `${m.drug}, ${m.frequency}`;
@@ -1115,12 +1183,13 @@ function handleCommand(text) {
     }
     case 'setOngoing': {
       const m = d.medications[cmd.index];
+      clearUnclear(`medications.${cmd.index}.durationDays`);
       m.ongoing = true;
       m.durationDays = null;
       reply = `${m.drug}, continue`;
       break;
     }
-    case 'followUp': d.followUpDays = cmd.days; reply = `Review in ${formatDays(cmd.days)}`; break;
+    case 'followUp': clearUnclear('followUpDays'); d.followUpDays = cmd.days; reply = `Review in ${formatDays(cmd.days)}`; break;
     case 'addMeds': {
       if (d.kind === 'intake') { reply = 'Medicines are added by the doctor'; break; }
       // A medicine that is already on the record is updated, not added twice.
@@ -1135,7 +1204,7 @@ function handleCommand(text) {
       break;
     }
     case 'setName': d.patient.name = cmd.name; reply = `Name: ${cmd.name}`; break;
-    case 'removeMed': { const [m] = d.medications.splice(cmd.index, 1); reply = `Removed ${m.drug}`; break; }
+    case 'removeMed': { const m = removeItem('medications', cmd.index); reply = `Removed ${m.drug}`; break; }
     default: {
       // Not a fixed command: read it like dictation ("BP 120 by 80", "temperature 101",
       // "diagnosis viral fever", "advice drink water", "cough for 3 days") and merge what it finds.
@@ -1153,16 +1222,48 @@ function handleCommand(text) {
         reply = `Updated: ${found.join(', ')}`;
         break;
       }
-      setCommandStatus(`Not understood: “${text}”`);
-      toast(`No command recognised in “${text}”. Try: “add Cetirizine 10 mg at night for 5 days”.`, 'warn');
-      speak("Sorry, I didn't catch that. Please say it again.", { onEnd: maybeListenAgain });
+      if (state.config.llmEnabled && d.kind !== 'intake') commandWithAI(text, d);
+      else commandNotUnderstood(text);
       return;
     }
   }
+  afterCommand(reply);
+}
+
+function afterCommand(reply) {
+  const d = state.draft;
   renderReview();
   setCommandStatus(`✓ ${reply}`);
   const v = validateDraft(d);
   speak(`${reply}. ${v.ok ? (d.kind === 'intake' ? 'Say Send to send to the doctor.' : 'Say Save to send it to the nurse.') : v.blocking[0].ask}`, { onEnd: maybeListenAgain });
+}
+
+function commandNotUnderstood(text) {
+  setCommandStatus(`Not understood: “${text}”`);
+  toast(`No command recognised in “${text}”. Try: “add Cetirizine 10 mg at night for 5 days”.`, 'warn');
+  speak("Sorry, I didn't catch that. Please say it again.", { onEnd: maybeListenAgain });
+}
+
+// The on-device command parser did not understand: ask the AI model for a JSON patch.
+// Only edits are accepted (never Save, Confirm or Discard), and the patch is re-checked here.
+async function commandWithAI(text, d) {
+  setCommandStatus(`🧠 Interpreting “${text}”…`);
+  let ops = [];
+  let reply = '';
+  try {
+    const res = await fetch('/api/command', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ command: text, record: sanitizeRecord(d) }),
+    });
+    if (res.ok) ({ ops = [], reply = '' } = await res.json());
+  } catch { /* fall through to "not understood" */ }
+  if (state.draft !== d || state.view !== 'review') return; // the draft changed while waiting
+  const { record, applied } = applyRecordPatch(d, ops);
+  if (!applied.length) { commandNotUnderstood(text); return; }
+  state.draft = { ...d, ...record };
+  persistDraft();
+  afterCommand(String(reply || 'Record updated').trim());
 }
 
 let saving = false;
@@ -1403,7 +1504,7 @@ function renderRx() {
       ${line('Advice', (rec.advice || []).join('; '))}
       ${rec.followUpDays ? line('Follow-up', `${formatDate(addDays(when, rec.followUpDays))} (in ${formatDays(rec.followUpDays)})`) : ''}
       <footer class="rx-foot">
-        <span>Confirmed ${rec.confirmedBy === 'voice' ? 'by voice ' : ''}at ${timeOf(when)}${rec.editedAt ? ` · edited ${formatDate(new Date(rec.editedAt))} ${timeOf(new Date(rec.editedAt))}` : ''} · dictated with VaaniScribe</span>
+        <span>Confirmed ${rec.confirmedBy === 'voice' ? 'by voice ' : ''}at ${timeOf(when)}${rec.editedAt ? ` · edited ${formatDate(new Date(rec.editedAt))} ${timeOf(new Date(rec.editedAt))}` : ''} · dictated with ClinVox</span>
         <span class="rx-sign">Signature</span>
       </footer>
     </article>`;
@@ -1439,7 +1540,7 @@ function bindRxRest(rec, s, p, when) {
   };
   $('#btn-fhir').onclick = () => {
     const slug = (p.name || 'patient').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '') || 'patient';
-    download(`vaaniscribe-${slug}-${localDate(when)}.fhir.json`, JSON.stringify(toFhirBundle(rec, s), null, 2), 'application/fhir+json');
+    download(`clinvox-${slug}-${localDate(when)}.fhir.json`, JSON.stringify(toFhirBundle(rec, s), null, 2), 'application/fhir+json');
     toast('FHIR R4 bundle downloaded.', 'ok');
   };
 }
@@ -1535,7 +1636,7 @@ async function init() {
     const res = await fetch('/api/config', { cache: 'no-store' });
     if (res.ok) state.config = { ...state.config, ...(await res.json()) };
   } catch { /* served as static files: no AI, on-device parser only */ }
-  // The clinic store needs the VaaniScribe server; opened as plain files, this device keeps its own records.
+  // The clinic store needs the ClinVox server; opened as plain files, this device keeps its own records.
   if (!state.config.clinicStore) useLocalStore();
   await refreshClinic({ quiet: false });
   try {

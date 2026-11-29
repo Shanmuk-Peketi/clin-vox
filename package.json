@@ -1,6 +1,6 @@
 {
   "name": "clinvox",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Voice-first clinical documentation for Indian OPDs: speak a consultation, get a structured, printable prescription.",
   "type": "module",
   "private": true,

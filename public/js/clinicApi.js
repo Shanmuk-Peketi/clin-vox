@@ -1,11 +1,11 @@
-// VaaniScribe: clinic data (appointment queue + saved prescriptions).
-// Normally kept on the clinic's own VaaniScribe server, so a nurse's intake on one device reaches the
+// ClinVox: clinic data (appointment queue + saved prescriptions).
+// Normally kept on the clinic's own ClinVox server, so a nurse's intake on one device reaches the
 // doctor's screen on another. If the app is opened without that server (plain static files), the
 // same calls fall back to this browser's storage, so a single device still works.
 import { loadVisits, saveVisits } from './store.js';
 
-const PIN_KEY = 'vaaniscribe.pin';
-const LOCAL_APPTS = 'vaaniscribe.appointments.v1';
+const PIN_KEY = 'clinvox.pin';
+const LOCAL_APPTS = 'clinvox.appointments.v1';
 let mode = 'server'; // 'server' | 'local'
 
 export const storeMode = () => mode;

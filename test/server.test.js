@@ -14,7 +14,7 @@ const SERVER = fileURLToPath(new URL('../server.js', import.meta.url));
 const children = [];
 const tmpDirs = [];
 after(() => { children.forEach((c) => c.kill()); tmpDirs.forEach((d) => rmSync(d, { recursive: true, force: true })); });
-const newDataDir = () => { const d = mkdtempSync(join(tmpdir(), 'vaaniscribe-test-')); tmpDirs.push(d); return d; };
+const newDataDir = () => { const d = mkdtempSync(join(tmpdir(), 'clinvox-test-')); tmpDirs.push(d); return d; };
 
 function startServer(env = {}) {
   return new Promise((resolve, reject) => {

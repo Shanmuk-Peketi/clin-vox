@@ -91,8 +91,12 @@ export function emptyRecord() {
     advice: [],
     followUpDays: null,
     notes: '',
+    missingOrUnclear: [], // field paths an AI model was unsure about, e.g. "medications.0.durationDays"
   };
 }
+
+// Field paths (as used by the review form) that an AI model may mark as missing or unclear.
+const FIELD_PATH_RE = /^(?:patient\.(?:name|age|sex)|diagnosis|followUpDays|findings|advice|complaints\.\d{1,2}\.(?:symptom|durationDays)|medications\.\d{1,2}\.(?:drug|strength|unit|frequency|durationDays|instructions))$/;
 
 const str = (v) => (v == null ? '' : String(v).trim());
 const num = (v) => {
@@ -134,6 +138,7 @@ export function sanitizeRecord(raw) {
   r.advice = arr(raw.advice).map(str).filter(Boolean);
   r.followUpDays = num(raw.followUpDays ?? raw.follow_up_days);
   r.notes = str(raw.notes);
+  r.missingOrUnclear = [...new Set(arr(raw.missingOrUnclear ?? raw.missing_or_unclear).map(str).filter((p) => FIELD_PATH_RE.test(p)))];
   return applyUnitAssumptions(r);
 }
 
@@ -180,6 +185,69 @@ export function patientHistory(patient, visits = [], appointments = [], { exclud
     .filter((m) => m.drug && !have.has(m.drug.toLowerCase()))
     .map((m) => ({ ...m }));
   return { prescriptions, intakes, suggestions, isNew: !prescriptions.length && !intakes.length };
+}
+
+// After removing item `index` from a list (complaints or medications), keep the
+// missingOrUnclear paths pointing at the right items.
+export function shiftFieldPaths(paths, collection, index) {
+  const re = new RegExp(`^${collection}\\.(\\d+)\\.(.+)$`);
+  return arr(paths).flatMap((p) => {
+    const m = p.match(re);
+    if (!m) return [p];
+    const i = Number(m[1]);
+    if (i === index) return [];
+    return [i > index ? `${collection}.${i - 1}.${m[2]}` : p];
+  });
+}
+
+// Apply a small JSON patch (as returned by an AI model for a voice edit) to a record.
+// Only whitelisted paths are accepted; the result is passed through sanitizeRecord, so a
+// patch can never add unexpected fields or values. Returns { record, applied }.
+const PATCH_PATH_RE = /^\/(?:patient\/(?:name|age|sex)|diagnosis|followUpDays|findings(?:\/(?:\d{1,2}|-))?|advice(?:\/(?:\d{1,2}|-))?|complaints\/(?:-|\d{1,2}(?:\/(?:symptom|durationDays))?)|medications\/(?:-|\d{1,2}(?:\/(?:drug|strength|unit|frequency|asNeeded|durationDays|ongoing|instructions))?))$/;
+
+export function applyRecordPatch(record, ops) {
+  const r = JSON.parse(JSON.stringify(sanitizeRecord(record)));
+  const applied = [];
+  const touched = [];
+  for (const op of arr(ops).slice(0, 20)) {
+    if (!op || typeof op !== 'object' || !['add', 'replace', 'remove'].includes(op.op)) continue;
+    const path = str(op.path);
+    if (!PATCH_PATH_RE.test(path)) continue;
+    const keys = path.slice(1).split('/');
+    const last = keys.pop();
+    let parent = r;
+    for (const k of keys) parent = parent?.[/^\d+$/.test(k) ? Number(k) : k];
+    if (parent == null || typeof parent !== 'object') continue;
+    const dotted = path.slice(1).replace(/\//g, '.');
+    if (Array.isArray(parent)) {
+      const isItemList = keys.length === 1 && (keys[0] === 'complaints' || keys[0] === 'medications');
+      if (last === '-') {
+        if (op.op !== 'add') continue;
+        parent.push(op.value);
+      } else {
+        const i = Number(last);
+        if (op.op === 'replace' && i < parent.length) {
+          parent[i] = op.value;
+          touched.push(dotted);
+        } else if (op.op === 'remove' && i < parent.length) {
+          parent.splice(i, 1);
+          if (isItemList) r.missingOrUnclear = shiftFieldPaths(r.missingOrUnclear, keys[0], i);
+        } else if (op.op === 'add' && !isItemList && i <= parent.length) {
+          parent.splice(i, 0, op.value);
+        } else continue;
+      }
+    } else {
+      if (!(last in parent)) continue;
+      parent[last] = op.op === 'remove' ? (Array.isArray(parent[last]) ? [] : null) : op.value;
+      if (last === 'unit' && keys[0] === 'medications') parent.unitAssumed = false;
+      touched.push(dotted);
+    }
+    applied.push({ op: op.op, path, ...(op.op === 'remove' ? {} : { value: op.value }) });
+  }
+  // A field the doctor just changed is no longer "unclear".
+  const out = sanitizeRecord(r);
+  out.missingOrUnclear = out.missingOrUnclear.filter((p) => !touched.some((t) => p === t || p.startsWith(`${t}.`)));
+  return { record: out, applied };
 }
 
 // If a strength was spoken without a unit but matches a common strength of a known drug,
