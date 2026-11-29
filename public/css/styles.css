@@ -336,3 +336,24 @@ dialog::backdrop { background: rgba(15, 23, 42, 0.45); }
 .chip-ready { background: #fff7ed; color: #c2410c; border-color: #fed7aa; }
 .card-ready.has-items { border: 2px solid #fdba74; }
 .queue-row.ready { border-color: #fed7aa; }
+
+/* ---------- prescription on a phone (screen only: the A5 print layout above is unchanged) ---------- */
+/* The six-column medicine table is wider than a phone, so each medicine becomes a small labelled block. */
+@media screen and (max-width: 560px) {
+  .rx { padding: 18px 14px; overflow-wrap: anywhere; overflow-x: auto; }
+  .rx-head { flex-direction: column; gap: 6px; }
+  .rx-doc { text-align: left; }
+  .rx .rx-label { min-width: 0; margin-right: 6px; }
+  .rx-table, .rx-table tbody { display: block; width: 100%; }
+  .rx-table thead { display: none; }
+  .rx-table tr { display: grid; grid-template-columns: 24px minmax(0, 1fr); column-gap: 6px; padding: 8px 0; border-bottom: 1px solid var(--line); }
+  .rx-table td { display: block; grid-column: 2; padding: 1px 0; border-bottom: none; }
+  .rx-table td:first-child { grid-column: 1; grid-row: 1 / span 5; font-weight: 700; color: var(--primary-2); }
+  .rx-table td[colspan] { grid-column: 1 / -1; grid-row: auto; font-weight: 400; color: inherit; }
+  .rx-table td:nth-child(n+3)::before { display: inline-block; min-width: 100px; margin-right: 6px; font-size: 0.78rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
+  .rx-table td:nth-child(3)::before { content: "Dose"; }
+  .rx-table td:nth-child(4)::before { content: "How often"; }
+  .rx-table td:nth-child(5)::before { content: "Duration"; }
+  .rx-table td:nth-child(6)::before { content: "Instructions"; }
+  .rx-foot { flex-wrap: wrap; margin-top: 24px; }
+}
