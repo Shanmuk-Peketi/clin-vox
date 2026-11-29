@@ -183,13 +183,14 @@ function scoreCase(gold, rec) {
 
 function buildRecord(kase, text) {
   const extra = parseTranscript(text, { expectName: !kase.queue });
-  if (!kase.queue) return extra;
+  // Same as app.js runExtraction(): the draft keeps the dictated text (validateRecord reads it for allergies).
+  if (!kase.queue) return { ...extra, transcript: text };
   // Same as app.js startConsult(): the nurse's intake is the base, the doctor's dictation is merged into it.
   const base = emptyRecord();
   base.patient = { ...base.patient, name: kase.queue.name, age: kase.queue.age ?? null };
   if (kase.queue.findings) base.findings = [...kase.queue.findings];
   if (kase.queue.notes) base.notes = `Nurse: ${kase.queue.notes}`;
-  return mergeRecords(base, extra);
+  return { ...mergeRecords(base, extra), transcript: text };
 }
 
 const ackKeysOf = (v) => v.blocking.filter((b) => b.ack && b.key).map((b) => b.key);

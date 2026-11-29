@@ -60,13 +60,21 @@ export function dosesPerDay(m) {
 
 // Tablets per dose, read from the instructions ("2 tablets per dose", "half tablet per dose").
 // A count above 4 is a total quantity, not a dose, and is ignored. Default: one.
-const TABLETS_RE = /(?:^|[^\w.])(one and a half|one and half|1 and a half|1\.5|half|1\/2|½|\d+(?:\.\d+)?|one|two|three|four)\s*(?:a\s+)?(?:tablets?|tabs?|capsules?|caps?)\b/i;
-export function tabletsPerDose(instructions) {
-  const x = String(instructions || '').match(TABLETS_RE);
-  if (!x) return 1;
-  const w = x[1].toLowerCase();
+const TABLETS_RE = /(?:^|[^\w.])(one and a half|one and half|1 and a half|1\.5|half|1\/2|½|\d+(?:\.\d+)?|one|two|three|four)\s*(?:a\s+)?(?:tablets?|tabs?|capsules?|caps?)\b/gi;
+// Caps and daily totals ("max 4 tablets a day", "not more than 4 tablets", "3 tablets a day") are not a dose.
+const COUNT_WORD = '(?:one and a half|one and half|1 and a half|half|\\d+(?:\\.\\d+)?|one|two|three|four|five|six)';
+const CAP_OR_TOTAL_RE = new RegExp(`(?:\\b(?:max(?:imum)?(?:\\s+of)?|not more than|no more than|up ?to|at most)\\s+${COUNT_WORD}\\s*(?:tablets?|tabs?|capsules?|caps?)\\b(?:\\s*(?:a|per|in a)\\s*day|\\s*daily)?|${COUNT_WORD}\\s*(?:tablets?|tabs?|capsules?|caps?)\\s*(?:(?:a|per|in a)\\s*day|daily)\\b)`, 'gi');
+const tabletWord = (w) => {
+  w = w.toLowerCase();
   const n = /half/.test(w) && w !== 'half' ? 1.5 : w === 'half' || w === '1/2' || w === '½' ? 0.5 : COUNT_WORDS[w] || Number(w);
   return n > 0 && n <= 4 ? n : 1;
+};
+export function tabletsPerDose(instructions) {
+  const text = String(instructions || '').replace(CAP_OR_TOTAL_RE, ' ');
+  const counts = [...text.matchAll(TABLETS_RE)].map((x) => tabletWord(x[1]));
+  if (!counts.length) return 1;
+  // "1 tablet morning + 2 tablets night": one count per dose, so the mean x doses a day is the daily total.
+  return counts.reduce((a, b) => a + b, 0) / counts.length;
 }
 
 function toLimitUnit(value, unit, limitUnit) {
