@@ -1,0 +1,11 @@
+# Render Blueprint for the ClinVox live demo (free web service, HTTPS, built from the Dockerfile).
+# Render: New -> Blueprint -> pick this repo. No secret keys are needed.
+# Free instances sleep after 15 minutes without traffic and wake in up to a minute;
+# the clinic store is reset when the instance restarts (fine for a demo, never use real patient data).
+services:
+  - type: web
+    name: clinvox
+    runtime: docker
+    plan: free
+    healthCheckPath: /healthz
+    autoDeploy: true

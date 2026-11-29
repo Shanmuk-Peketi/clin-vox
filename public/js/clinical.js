@@ -118,6 +118,14 @@ const num = (v) => {
 const arr = (v) => (Array.isArray(v) ? v : []);
 
 // Coerce anything (e.g. an AI model's JSON) into the record shape the app expects.
+// Prescription shorthand sent by an AI model or another client ("QID", "b.d.") is stored as the full
+// frequency, so the dose-limit checks and the printed prescription always see the same value.
+const FREQ_SHORTHAND = { od: 'once daily', qd: 'once daily', bd: 'twice daily', bid: 'twice daily', tds: 'three times daily', tid: 'three times daily', qid: 'four times daily', qds: 'four times daily', hs: 'at bedtime' };
+export function canonicalFrequency(v) {
+  const s = str(v);
+  return FREQ_SHORTHAND[s.toLowerCase().replace(/[.\s]/g, '')] || s;
+}
+
 export function sanitizeRecord(raw) {
   const r = emptyRecord();
   if (!raw || typeof raw !== 'object') return r;
@@ -143,7 +151,7 @@ export function sanitizeRecord(raw) {
       strength: num(m?.strength),
       unit: normalizeUnit(m?.unit),
       unitAssumed: !!m?.unitAssumed,
-      frequency: str(m?.frequency),
+      frequency: canonicalFrequency(m?.frequency),
       asNeeded: !!(m?.asNeeded ?? m?.as_needed),
       durationDays: num(m?.durationDays ?? m?.duration_days),
       ongoing: !!m?.ongoing,
