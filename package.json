@@ -10,6 +10,7 @@
   },
   "scripts": {
     "start": "node server.js",
-    "test": "node --test"
+    "test": "node --test",
+    "eval": "node eval/run.mjs"
   }
 }
