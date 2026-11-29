@@ -53,7 +53,7 @@ A doctor examining a patient, or a nurse taking vitals, should not have to touch
 | *"ClinVox, stop listening"* / *"ClinVox, hands-free off"* | Desk or review screen | Turns hands-free off. |
 
 - **The wake word comes first.** *"Next patient, please come in"* said to the patient does nothing. Speech recognition often hears "ClinVox" as "clin vox", "clean vox", "clinic vox", "clean box" or "klinvox", or writes it in Devanagari or Telugu script; all of these work.
-- **End words used as content don't end the dictation**: "chest x-ray done", "bukhar kam ho gaya", "Amlodipine chalu".
+- **End words used as content don't end the dictation**: "USG abdomen done", "chest X ray done", "bukhar kam ho gaya", "Amlodipine 5 mg once daily chalu". Said on their own after a pause ("…for two days." *pause* "Ho gaya."), they do.
 - In hands-free mode the record is always read back (even with automatic read-back off in Settings) and the review screen keeps listening.
 - Only one microphone session is open at a time. The desk listener pauses while the tab is hidden and restarts by itself when Chrome ends a session. If the microphone is blocked or missing, hands-free turns itself off with a message; it also turns off after 30 minutes without a voice command.
 - It uses the same speech choice as the rest of the app (on-device when available, otherwise the browser's cloud speech if allowed in Settings), so it needs Chrome or Edge. With hands-free off, the app works exactly as before.

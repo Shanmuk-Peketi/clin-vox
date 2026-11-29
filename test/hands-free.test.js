@@ -142,6 +142,58 @@ test('stripEndPhrase: the same words used inside the dictation do not end it', (
   }
 });
 
+test('stripEndPhrase: "done" after a test or scan name of several words is a result, not the end', () => {
+  for (const t of ['Patient Ramesh, 45, fever for 3 days, Paracetamol 650 mg twice daily for 5 days, USG abdomen done', 'chest X ray done',
+    'X-ray chest done', 'thyroid profile done', 'HbA1c done', 'urine routine done', 'RT-PCR done', 'RT PCR done', 'MRI brain done',
+    'Pap smear done', 'lipid profile already done', 'CT head done', '2D echo done']) {
+    assert.deepEqual(stripEndPhrase(t), { text: t, ended: false }, t);
+  }
+  // after a pause (written as punctuation), or with the test further back in the sentence, "done" still ends it
+  assert.deepEqual(stripEndPhrase('USG abdomen, done'), { text: 'USG abdomen', ended: true });
+  assert.deepEqual(stripEndPhrase('USG abdomen normal. Paracetamol 650 mg SOS for 3 days done'), { text: 'USG abdomen normal. Paracetamol 650 mg SOS for 3 days', ended: true });
+  assert.deepEqual(stripEndPhrase('CBC, review in four days done'), { text: 'CBC, review in four days', ended: true });
+});
+
+test('stripEndPhrase: Hindi "chalu" (continue) after a dose or timing word does not end it', () => {
+  for (const t of ['Amlodipine 5 mg once daily chalu', 'Metformin 500 BD chalu', 'Telma 40 roz chalu', 'Thyronorm 50 mcg subah chalu',
+    'Metformin 500 mg after food chalu', 'Paracetamol 650 चालू']) {
+    assert.deepEqual(stripEndPhrase(t), { text: t, ended: false }, t);
+  }
+  assert.deepEqual(stripEndPhrase('Metformin 500 BD, chaalu'), { text: 'Metformin 500 BD', ended: true });
+});
+
+test('stripEndPhrase: an end phrase said on its own after a pause (a new finished phrase) ends it', () => {
+  // app.js passes where the newest finished phrase starts; the recogniser finishing a phrase means the doctor paused
+  const after = (before, said) => stripEndPhrase(`${before} ${said}`, { pauseAt: before.length + 1 });
+  assert.deepEqual(after('Ondansetron 4 mg BD for two days', 'ho gaya'), { text: 'Ondansetron 4 mg BD for two days', ended: true });
+  assert.deepEqual(after('Paracetamol 650', 'chaalu'), { text: 'Paracetamol 650', ended: true });
+  assert.deepEqual(after('USG abdomen', 'done'), { text: 'USG abdomen', ended: true });
+  assert.deepEqual(after('review in four days', 'ClinVox done'), { text: 'review in four days', ended: true });
+  // within one phrase the content rules still apply
+  for (const [before, said] of [['fever since', 'bukhar kam ho gaya'], ['Amlodipine', '5 mg chalu'], ['history', 'USG abdomen done'], ['Paracetamol 650', 'mg']]) {
+    assert.deepEqual(after(before, said), { text: `${before} ${said}`, ended: false }, said);
+  }
+  // without a pause marker nothing changes
+  assert.deepEqual(stripEndPhrase('Ondansetron 4 mg BD for two days ho gaya'), { text: 'Ondansetron 4 mg BD for two days ho gaya', ended: false });
+});
+
+test('English words in Devanagari / Telugu script: wake commands and end phrases', () => {
+  for (const opts of [doctor, nurse]) {
+    for (const t of ['क्लिनवॉक्स हैंड्स फ्री ऑफ', 'క్లిన్వాక్స్ హ్యాండ్స్ ఫ్రీ ఆఫ్', 'క్లిన్వాక్స్ స్టాప్ లిజనింగ్', 'क्लिनवॉक्स स्टॉप लिसनिंग']) {
+      assert.equal(intent(t, opts), 'off', t);
+    }
+  }
+  assert.equal(intent('క్లిన్వాక్స్ వాక్ ఇన్', doctor), 'walkin');
+  assert.equal(intent('క్లిన్వాక్స్ ప్రింట్ నెక్స్ట్', nurse), 'print');
+  assert.equal(intent('क्लिनवॉक्स प्रिंट नेक्स्ट', nurse), 'print');
+  for (const [t, want] of [['రెండు వారాల్లో రివ్యూ అంతే', 'రెండు వారాల్లో రివ్యూ'], ['पांच दिन, डन', 'पांच दिन'], ['पांच दिन दैट्स ऑल', 'पांच दिन'],
+    ['पांच दिन स्टॉप डिक्टेशन', 'पांच दिन'], ['पांच दिन फिनिश', 'पांच दिन']]) {
+    assert.deepEqual(stripEndPhrase(t), { text: want, ended: true }, t);
+  }
+  // "అంటే" (that means) romanizes like "అంతే" (that's all) but is not an end phrase; nor is the name "Dan"
+  for (const t of ['రెండు వారాల్లో రివ్యూ అంటే', 'Patient Dan', 'ante cibum']) assert.deepEqual(stripEndPhrase(t), { text: t, ended: false }, t);
+});
+
 test('stripEndPhrase keeps everything before the end phrase exactly as dictated', () => {
   const said = 'Patient Lakshmi garu, 58, sugar levels ekkuva ga unnayi;\nMetformin 500 mg twice daily after food continue cheyyandi';
   assert.deepEqual(stripEndPhrase(`${said}, inthe.`), { text: said, ended: true });

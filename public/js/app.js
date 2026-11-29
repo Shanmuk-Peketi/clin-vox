@@ -920,11 +920,13 @@ function startListening() {
     onFinal: (t) => {
       state.pendingInterim = '';
       const ta = $('#transcript');
-      let next = `${(ta ? ta.value : state.transcript).trim()} ${t.trim()}`.trim();
+      const before = (ta ? ta.value : state.transcript).trim();
+      let next = `${before} ${t.trim()}`.trim();
       let ended = false;
       if (hfActive()) {
         state.hf.lastActivity = Date.now();
-        const end = stripEndPhrase(next);
+        // A finished phrase follows a pause: "ho gaya" said on its own after one ends the dictation.
+        const end = stripEndPhrase(next, { pauseAt: before ? before.length + 1 : 0 });
         if (end.ended) { next = end.text; ended = true; } else dict.heard = true;
       }
       state.transcript = next;
@@ -938,10 +940,13 @@ function startListening() {
       clearTimeout(silence);
       const manual = state.stopRequested;
       const silent = state.silentStop;
+      let pauseAt = 0;
       // Words still "in progress" when the mic was stopped are kept, not lost.
       if (state.pendingInterim) {
         const ta = $('#transcript');
-        state.transcript = `${(ta ? ta.value : state.transcript).trim()} ${state.pendingInterim.trim()}`.trim();
+        const before = (ta ? ta.value : state.transcript).trim();
+        if (before) pauseAt = before.length + 1;
+        state.transcript = `${before} ${state.pendingInterim.trim()}`.trim();
         if (ta) ta.value = state.transcript;
         state.pendingInterim = '';
         const el = $('#interim');
@@ -950,7 +955,7 @@ function startListening() {
       const hfSession = Boolean(dict) && state.hf.dictation === dict;
       let finished = manual;
       if (hfSession && !silent) {
-        const end = stripEndPhrase(state.transcript); // "done" may have been among the last words
+        const end = stripEndPhrase(state.transcript, { pauseAt }); // "done" may have been among the last words
         if (end.ended) {
           state.transcript = end.text;
           const ta = $('#transcript');

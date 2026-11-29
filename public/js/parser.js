@@ -1257,11 +1257,11 @@ const WAKE_LEAD_FILLER_RE = /^(?:please|pls|plz|kindly|ok|okay|ji)(?:\s+|$)/;
 const WAKE_TAIL_FILLER_RE = /(?:^|\s+)(?:please|pls|plz|ji|now|sir|madam|thanks|thank you|garu|andi)$/;
 const NEW_WORD = '(?:a\\s+)?(?:new|naya|nayi|nya|kotha|kotta|kottha|nyu)';
 const WAKE_INTENTS = [
-  { intent: 'off', roles: ['doctor', 'nurse', null], re: /^(?:stop listening|stop lisaning|(?:turn|switch) off hands ?free(?: mode)?|hands ?free(?: mode)? (?:off|band karo|band|aapandi|apandi))$/ },
+  { intent: 'off', roles: ['doctor', 'nurse', null], re: /^(?:(?:stop|stap) (?:listening|lisaning|lijaning)|(?:turn|switch) off hands ?free(?: mode)?|(?:hands|hainds|hyands) ?(?:free|phri)(?: mode)? (?:off|oph|aph|band karo|band|aapandi|apandi))$/ },
   { intent: 'next', roles: ['doctor'], re: /^(?:call (?:the )?)?(?:next|nekst|agla|agala|agle|aglaa)(?: (?:patient|pesent|mareez|mariz|marij|one|person|token))?(?: (?:ko )?(?:pilavandi|pilavu|piluvu|pilu|bulao|bulaiye|bulaao|bhejo|bhejiye|lao|laiye|randi|call karo))?$/ },
-  { intent: 'walkin', roles: ['doctor'], re: new RegExp(`^(?:${NEW_WORD} (?:patient|consultation|consult|walk ?in)|walk ?in(?: patient| consultation)?|vok in|start (?:a )?new consultation)$`) },
+  { intent: 'walkin', roles: ['doctor'], re: new RegExp(`^(?:${NEW_WORD} (?:patient|consultation|consult|walk ?in)|(?:walk ?in|vok in|vak in)(?: patient| consultation)?|start (?:a )?new consultation)$`) },
   { intent: 'intake', roles: ['nurse'], re: new RegExp(`^${NEW_WORD} (?:patient(?: intake)?|intake|registration|entry)$`) },
-  { intent: 'print', roles: ['nurse'], re: /^print(?: (?:next|the next one|next one|it|prescription|the prescription|next prescription|karo|kar do|cheyyandi|cheyi))?$/ },
+  { intent: 'print', roles: ['nurse'], re: /^print(?: (?:next|nekst|the next one|next one|it|prescription|the prescription|next prescription|karo|kar do|cheyyandi|cheyi))?$/ },
 ];
 
 // Lowercase, romanized (Devanagari / Telugu script as the app reads commands), punctuation and hyphens as spaces.
@@ -1303,20 +1303,27 @@ const END_PHRASES = [
   'thats all', 'that is all', 'thats it', 'that is it', 'i am done', 'im done', 'all done', 'done', 'finish', 'finished',
   'bas itna hi', 'bas itna', 'bas itana', 'bas itni', 'bas', 'ho gaya', 'ho gya', 'ho gayi',
   'aipoyindi', 'ayipoyindi', 'aypoyindi', 'chaalu', 'chalu', 'inthe', 'inte', 'anthe',
+  // English said in Devanagari / Telugu script: "दैट्स ऑल", "स्टॉप डिक्टेशन", "फिनिश" (as romanized)
+  'daits ol', 'dait iz ol', 'stop dikteshan', 'stap dikteshan', 'and dikteshan', 'end dikteshan', 'phinish', 'phinisht',
 ].map((p) => p.split(' ')).sort((a, b) => b.length - a.length);
 const END_TAIL_FILLERS = new Set(['please', 'pls', 'ji', 'jee', 'thanks', 'sir', 'madam', 'andi']);
+// Native-script end words whose romanization is ambiguous ("डन" is "dan", "అంతే" "that's all" and "అంటే" "that means"
+// are both "ante"), matched by their script spelling only.
+const NATIVE_END_WORDS = new Map([['डन', 'done'], ['డన్', 'done'], ['అంతే', 'anthe']]);
 // The same words inside the dictation itself: "chest x-ray done", "has been done", "finish the course",
 // "bukhar kam ho gaya", "teen din ho gaya", "BP ki dawai chalu", "Amlodipine chalu", "mandulu aipoyindi".
-const DONE_CONTENT_RE = /^(?:xray|test|tests|scan|scans|ultrasound|usg|ecg|ekg|echo|cbc|lft|kft|rft|mri|ct|dressing|surgery|operation|vaccination|vaccine|injection|procedure|biopsy|investigation|investigations|report|reports|nebulization|nebulisation|work|already|been|being|was|is|are|were|has|have|had|not|get|got|be|well)$/;
+const DONE_CONTENT_RE = /^(?:work|already|been|being|was|is|are|were|has|have|had|not|get|got|be|well)$/;
+// Tests, scans and procedures: "done" within three words of one is a result ("USG abdomen done", "chest X ray done").
+const DONE_TEST_RE = /^(?:xray|xrays|ray|test|tests|scan|scans|ultrasound|usg|sonography|doppler|ecg|ekg|echo|tmt|cbc|lft|kft|rft|mri|ct|hba1c|tsh|thyroid|lipid|profile|panel|routine|culture|urine|stool|sputum|smear|pap|pcr|rtpcr|rbs|fbs|ppbs|grbs|widal|ns1|endoscopy|colonoscopy|angiography|angiogram|dressing|surgery|operation|vaccination|vaccine|injection|procedure|biopsy|investigation|investigations|report|reports|nebulization|nebulisation|checkup)$/;
 const FINISH_CONTENT_RE = /^(?:course|antibiotic|antibiotics|medicine|medicines|tablets|has|have|had|was|is|not|already|to|will|should|must|please|dont|never)$/;
 const HO_GAYA_END_RE = /^(?:bas|ok|okay|sab|chalo|ab|aur|dictation|prescription|done|itna|itana|likh|likha|likhna)$/;
-const CHALU_CONTENT_RE = /^(?:dawai|davai|dawa|dava|dawaai|davaai|medicine|medicines|tablet|tablets|goli|treatment|ilaj|course|rakho|rakhna|mg|ml|\d.*)$/;
+const CHALU_CONTENT_RE = /^(?:dawai|davai|dawa|dava|dawaai|davaai|medicine|medicines|tablet|tablets|goli|treatment|ilaj|course|rakho|rakhna|mg|ml|mcg|units?|\d.*|daily|od|bd|bid|tds|tid|qid|hs|sos|roz|rozana|roj|subah|sham|raat|night|morning|evening|food|khana|khane|baad|pehle)$/;
 const AIPOYINDI_CONTENT_RE = /^(?:mandulu|mandu|tablets|tablet|course|injection|syrup)$/;
 
-function endPhraseIsContent(phrase, prev, prevBoundary) {
+function endPhraseIsContent(phrase, prev, prevBoundary, clause) {
   if (!prev || prevBoundary) return false;
   switch (phrase) {
-    case 'done': return DONE_CONTENT_RE.test(prev);
+    case 'done': return DONE_CONTENT_RE.test(prev) || clause.some((w) => DONE_TEST_RE.test(w));
     case 'finish': case 'finished': return FINISH_CONTENT_RE.test(prev);
     case 'ho gaya': case 'ho gya': case 'ho gayi': return !HO_GAYA_END_RE.test(prev);
     case 'chaalu': case 'chalu': return CHALU_CONTENT_RE.test(prev) || Boolean(drugIdentity(prev));
@@ -1329,12 +1336,15 @@ function endPhraseIsContent(phrase, prev, prevBoundary) {
  * Hands-free dictation: did the doctor end it with "done", "that's all", "ho gaya", "bas", "aipoyindi", "chaalu", "inthe"…?
  * Returns {text, ended}: the dictation without the end phrase (and a "ClinVox" or "please"/"thank you" around it).
  * The phrase must be the last thing said, and the same words used as content ("x-ray done", "kam ho gaya") do not count.
+ * `pauseAt`: where the newest finished phrase starts in `text`. The recogniser finishing a phrase means the speaker
+ * paused, so an end phrase said on its own there ("…for two days" [pause] "ho gaya") counts like "two days, ho gaya".
  */
-export function stripEndPhrase(text) {
+export function stripEndPhrase(text, { pauseAt = 0 } = {}) {
   const raw = String(text ?? '');
   const toks = [];
   for (const m of raw.matchAll(/\S+/g)) {
-    toks.push({ start: m.index, raw: m[0], w: romanizeIndic(m[0]).toLowerCase().replace(/[^a-z0-9]/g, '') });
+    const native = NATIVE_END_WORDS.get(m[0].replace(/^\p{P}+|\p{P}+$/gu, ''));
+    toks.push({ start: m.index, raw: m[0], w: native || romanizeIndic(m[0]).toLowerCase().replace(/[^a-z0-9]/g, '') });
   }
   let end = toks.length; // tokens [0, end) are kept
   let ended = false;
@@ -1350,8 +1360,15 @@ export function stripEndPhrase(text) {
     const k = toks.indexOf(first);
     const prev = n - phrase.length > 0 ? ws[n - phrase.length - 1] : null;
     // A pause the recogniser wrote as punctuation ("five days, done") marks the phrase as said on its own.
-    const boundary = Boolean(prev) && (/[,.;:!?।]$/.test(prev.raw) || toks.slice(toks.indexOf(prev) + 1, k).some((t) => !t.w));
-    if (endPhraseIsContent(phrase.join(' '), prev?.w, boundary)) break;
+    const boundary = Boolean(prev) && (/[,.;:!?।]$/.test(prev.raw) || toks.slice(toks.indexOf(prev) + 1, k).some((t) => !t.w)
+      || (pauseAt > 0 && prev.start < pauseAt && first.start >= pauseAt));
+    // The words of the same clause just before the phrase, at most three ("USG abdomen done": usg, abdomen).
+    const clause = [];
+    for (let i = k - 1; i >= 0 && clause.length < 3; i--) {
+      if (!toks[i].w || (clause.length && /[,.;:!?।]$/.test(toks[i].raw))) break;
+      clause.push(toks[i].w);
+    }
+    if (endPhraseIsContent(phrase.join(' '), prev?.w, boundary, clause)) break;
     end = k;
     ended = true;
     // "ClinVox, done": the wake word said before the end phrase goes too.
