@@ -563,13 +563,19 @@ export function parseTranscript(transcript, { expectName = true } = {}) {
 }
 
 // ---------- voice commands on the review screen ----------
+// The medicine on the record that the words name. When several are named, the one said first wins
+// ("paracetamol for 5 days, no, make it 3 days" is about Paracetamol).
 function matchMedicationIndex(spoken, record) {
   const words = String(spoken || '').toLowerCase().split(/[^a-z]+/).filter((w) => w.length >= 3);
   const meds = record.medications || [];
-  for (let i = 0; i < meds.length; i++) {
-    const entry = FORMULARY.find((f) => f.name === meds[i].drug);
-    const names = [meds[i].drug.toLowerCase(), ...(entry ? entry.aliases : []), (meds[i].spoken || '').toLowerCase()];
-    if (words.some((w) => names.some((n) => n && (n === w || n.split(/[^a-z]+/).includes(w) || (w.length >= 5 && n.startsWith(w)) || closeDrugName(w, n))))) return i;
+  const names = meds.map((m) => {
+    const entry = FORMULARY.find((f) => f.name === m.drug);
+    return [String(m.drug || '').toLowerCase(), ...(entry ? entry.aliases : []), String(m.spoken || '').toLowerCase(), String(m.heardAs || '').toLowerCase()];
+  });
+  for (const w of words) {
+    for (let i = 0; i < meds.length; i++) {
+      if (names[i].some((n) => n && (n === w || n.split(/[^a-z]+/).includes(w) || (w.length >= 5 && n.startsWith(w)) || closeDrugName(w, n)))) return i;
+    }
   }
   return -1;
 }
@@ -578,13 +584,72 @@ function firstMissing(record, what) {
   return (record.medications || []).findIndex((m) => {
     if (what === 'duration') return !m.asNeeded && !m.ongoing && !(Number(m.durationDays) > 0);
     if (what === 'frequency') return !m.frequency && !m.asNeeded;
+    if (what === 'strength') return (m.strength == null || m.strength === '') && !FORMULARY.find((f) => f.name === m.drug)?.noStrength;
     return false;
   });
+}
+
+// The medicine an edit applies to when the doctor names none: the first one still missing that
+// detail (what the read-back just asked for); for "make it …" / "change it …", else the only or
+// the last medicine.
+function editTarget(record, named, what, pronoun) {
+  const meds = record.medications || [];
+  if (named >= 0) return named;
+  const missing = firstMissing(record, what);
+  if (missing >= 0) return missing;
+  return pronoun && meds.length ? meds.length - 1 : -1;
+}
+
+// Whole-utterance phrases. A command such as Save only counts when nothing else is said with it,
+// so "send him for chest x-ray" or "save this as a note" never saves.
+const CMD_FILLER = "(?:please|pls|kindly|ok|okay|oke|now|ji|jee|doctor|doc|sir|madam|then|so|and|just|yes|yeah|haan|han|haa|ha|sari|sare|achha|accha|acha|theek hai|thik hai|ab|abhi|ippudu|fine|good|great|perfect|done|all good|looks good|looks fine|all fine|everything is fine|everything fine|it'?s fine|that'?s it|that'?s all|that is all|thank you|thanks|correct|right|alright|all right)";
+const CMD_SUFFIX = '(?:karo|karein|karen|kar do|kardo|kar dijiye|kar dijie|kijiye|kijie|kariye|karna|kar|cheyyi|cheyi|chey|cheyyandi|cheyandi|cheseyi|cheseyandi|chesey|cheyyara|cheyara|do)';
+const CMD_OBJ = '(?:it|this|that|the prescription|this prescription|prescription|the record|this record|record|the visit|this visit|visit|the intake|intake|ise|isko|ye|yeh|idi|dini|it all|everything|all)';
+const CMD_DESK = '(?:the\\s+)?(?:nurse desk|nurse|nars|doctor|daktar|doktar|desk|reception|counter)';
+const CMD_SEND_VERB = '(?:send|bhejo|bhej do|bhejdo|bhejiye|bhejein|panpandi|pampandi|panpu|pampu|pampinchandi|panpinchandi)';
+const CMD_AND = '\\s+(?:and|aur|&|then)\\s+';
+const SAVE_PHRASE = `(?:save|confirm|confirmed)(?:\\s+${CMD_OBJ})?(?:\\s+${CMD_SUFFIX})?`;
+const SEND_PHRASE = `(?:${CMD_SEND_VERB}(?:\\s+${CMD_OBJ})?(?:\\s+(?:back\\s+)?(?:to|ko)\\s+${CMD_DESK})?|${CMD_DESK}\\s+(?:ko|ki|ku|ke paas|kosam)\\s+${CMD_SEND_VERB})(?:\\s+${CMD_SUFFIX})?`;
+const wholeUtterance = (core) => new RegExp(`^(?:${CMD_FILLER}\\s+)*(?:${core})(?:\\s+${CMD_FILLER})*$`);
+const CONFIRM_RE = wholeUtterance(`${SAVE_PHRASE}(?:${CMD_AND}(?:${SEND_PHRASE}|${SAVE_PHRASE}))?|${SEND_PHRASE}`);
+const PRINT_RE = wholeUtterance(`(?:(?:${SAVE_PHRASE}|${SEND_PHRASE})${CMD_AND})?print(?:\\s+${CMD_OBJ})?(?:\\s+${CMD_SUFFIX})?(?:${CMD_AND}(?:${SAVE_PHRASE}|${SEND_PHRASE}))?`);
+const NOT_CONFIRM_RE = /\b(?:don'?t|do not|not|never|mat|na|nahi|nahin)\s+(?:\w+\s+)?(?:confirm|save|send|print)\b|\b(?:confirm|save|send|print)\w*\s+(?:\w+\s+)?(?:mat|nahi|nahin|vaddu|kaadu|cheyyaku|cheyyakandi)\b|\b(?:confirm|save|send|print)\w*\s+na\s+(?:karo|karein|karen|kijiye|kar|karna)\b/;
+// A short "yes" to a warning the app asked the doctor to confirm.
+const ACK_WORD = "(?:yes|yeah|haan|han|haa|avunu|avnu|avunandi|correct|that'?s correct|that is correct|correct hai|theek hai|thik hai|theek he|thik he|sahi hai|sahi he|haan ji|han ji|ha ji|ji haan|ji han|ji ha)";
+const ACK_RE = new RegExp(`^(?:(?:ok|okay|oke)\\s+)?${ACK_WORD}(?:\\s+(?:${ACK_WORD}|ji|sir|madam|doctor|please))*$`);
+const DISCARD_WORD = '(?:it|this|that|all|everything|the|whole|entire|thing|prescription|record|draft|visit|consultation|intake|entry|changes|form|ye|yeh|sab|idi|antha|anta|mottam|motham)';
+const DISCARD_RE = wholeUtterance(`(?:${DISCARD_WORD}\\s+)*(?:discard|cancel|radd|vaddu)(?:\\s+${DISCARD_WORD})*(?:\\s+${CMD_SUFFIX})?`);
+// "remove the last medicine", "remove last", "last wali davai hatao", "last di teeseyi".
+const LAST_MED = '(?:the\\s+)?(?:last|latest|last added|recent|aakhri|akhri|akhiri|chivari|chivara)(?:\\s+(?:one|1|wala|wali|vala|vali|di|medicine|medication|drug|tablet|item|entry|davai|dawai|davaai|dawaai|mandu|mandulu|added))*';
+const REMOVE_LAST_RE = wholeUtterance(`(?:remove|delete|drop|cancel)\\s+${LAST_MED}|${LAST_MED}\\s+(?:remove|delete|cancel|hatao|hata do|hatado|hata|nikalo|teeseyi|teeseyandi|teesey)(?:\\s+${CMD_SUFFIX})?`);
+// Removing a medicine: verb first ("stop cetirizine", "cancel cetirizine") or, in Hindi and Telugu,
+// verb last ("cetirizine hata do", "cetirizine vaddu", "cetirizine teeseyandi"). A negated verb never removes.
+const REMOVE_PRE_RE = /(?<!\b(?:don'?t|do not|never|not|mat)\s+)\b(remove|delete|drop|stop|discontinue|cancel|omit|hatao|hata do|hatado|nikalo|nikal do|teeseyi|teeseyandi|teesey|band karo|band kar do|radd karo)\s+(?:the\s+)?(?:(?:tablet|tab|capsule|cap|syrup|medicine)\s+)?([a-z][a-z +-]*)/;
+const REMOVE_POST_RE = new RegExp(`^(?:${CMD_FILLER}\\s+)*([a-z][a-z +-]*?)\\s+(?:(?:ko|ni|nu)\\s+)?(remove|delete|stop|cancel|discontinue|hatao|hata do|hata dijiye|hatado|hata|nikalo|nikal do|nikaal do|teeseyi|teeseyandi|teeseyyandi|teesey|teesi veyandi|tiseyandi|tisey|band karo|band kar do|band kijiye|band|vaddu|aapandi|apandi|aapeyandi|apeyandi|aapeyi|aapu|apu|radd karo|radd|mat do|mat dena)\\b(?!\\s+(?:mat|nahi|nahin|na|vaddu|kaadu|cheyyaku|cheyyakandi)\\b)`);
+// "Stop X" for a medicine not on this prescription is advice ("Stop Amlodipine"), left to the dictation parser.
+const STOP_VERB_RE = /^(?:stop|band karo|band kar do|band kijiye|band|vaddu|aapandi|apandi|aapeyandi|apeyandi|aapeyi|aapu|apu)$/;
+const CHANGE_TO_NUMBER_RE = /\b(?:change|make|set)\s+(?:the\s+)?(?:dose\s+(?:of\s+)?)?([a-z][a-z +-]*?)\s+(?:(?:to|as|into)\s+)?(\d+(?:\.\d+)?)(?![\d.-])(?:\s*([a-z]+))?/;
+const EDIT_PRONOUN_RE = /\b(?:make|change|set)\s+(?:it|that|this|the dose|dose)\b/;
+const TIME_UNIT_WORD_RE = new RegExp(`^(?:${TIME_UNITS})$`);
+const COUNT_UNIT_WORD_RE = new RegExp(`^(?:${COUNT_UNITS})$`);
+const STRENGTH_UNIT_WORD_RE = /^(?:mg|mcg|gm|g|ml|iu|units?|milligrams?|micrograms?|grams?|millilit(?:re|er)s?)$/;
+
+// Removal said about a medicine: the index to remove, an "ask" when the medicine is not on this
+// prescription, or null when the words name no medicine.
+function removalCommand(words, verb, record) {
+  if (/\b(?:mat|nahi|nahin|na|not|never|don'?t)\s*$/.test(words)) return null; // "cetirizine ko mat hatao"
+  const i = matchMedicationIndex(words, record);
+  if (i >= 0) return { type: 'removeMed', index: i };
+  const mention = findMedicationMentions(words).find((x) => x.entry);
+  if (mention && !STOP_VERB_RE.test(verb)) return { type: 'unknown', ask: `${mention.entry.name} is not on this prescription.` };
+  return null;
 }
 
 export function parseCommand(rawText, record) {
   const t = normalizeText(rawText).toLowerCase();
   if (!t) return { type: 'unknown' };
+  const bare = t.replace(/[.,!?;:"()]+/g, ' ').replace(/\s+/g, ' ').trim();
+  const meds = record.medications || [];
   // "name is Ravi Kumar", "patient name Ravi Kumar": correct the name.
   const nm = t.match(/^(?:the\s+)?(?:patient(?:'s)?\s+)?(?:name|naam|peru)\s+(?:is\s+|hai\s+)?([a-z][a-z .'-]{1,40}?)(?:\s+(?:hai|garu|ji))?$/);
   if (nm) return { type: 'setName', name: nm[1].replace(/\b[a-z]/g, (c) => c.toUpperCase()).trim() };
@@ -592,30 +657,32 @@ export function parseCommand(rawText, record) {
   let m = t.match(/^(?:add\s+)?(?:a\s+)?notes?\s*(?:that|:|-)?\s+(.+)$/);
   if (m) return { type: 'note', text: m[1].trim() };
   // "don't confirm", "do not save", "confirm mat karo", "confirm nahi", "confirm vaddu": never a confirm.
-  if (/\b(?:don'?t|do not|not|never|mat|na|nahi|nahin)\s+(?:\w+\s+)?(?:confirm|save|send|print)\b|\b(?:confirm|save|send|print)\w*\s+(?:\w+\s+)?(?:mat|nahi|nahin|vaddu|kaadu|cheyyaku|cheyyakandi)\b/.test(t)) {
-    return { type: 'notConfirm' };
-  }
-  // "save and print", "print": save, then print the prescription.
-  if (/\b(?:print|save and print|confirm and print)\b/.test(t)) return { type: 'confirm', print: true };
-  if (/\b(?:confirm|confirmed|save it|save|send|send to doctor|sari confirm|haan confirm)\b/.test(t)) return { type: 'confirm' };
+  if (NOT_CONFIRM_RE.test(t)) return { type: 'notConfirm' };
+  // "yes", "haan ji", "avunu", "correct": the doctor confirms the warnings the app asked about.
+  if (ACK_RE.test(bare)) return { type: 'acknowledge' };
+  // "save and print", "print": save, then print the prescription. "Save", "confirm", "send to nurse": save.
+  if (PRINT_RE.test(bare)) return { type: 'confirm', print: true };
+  if (CONFIRM_RE.test(bare)) return { type: 'confirm' };
+  if (REMOVE_LAST_RE.test(bare)) return meds.length ? { type: 'removeMed', index: meds.length - 1 } : { type: 'unknown' };
   // Repeat the medicines from the patient's last prescription.
   if (/\b(?:same as (?:last time|before|last visit)|repeat (?:the )?(?:last |previous |old )?(?:prescription|medicines?)|continue (?:all |the )?(?:previous|old|last|same) (?:medicines?|prescription)|(?:last|same) (?:davai|davaiyan|davaiyaan|dawai|dawaiyan|mandulu|medicines?)|last time (?:vali|wali|vali davai|wali dawai))\b/.test(t)) {
     return { type: 'repeatLast' };
   }
-  if (/\b(?:discard|cancel|radd|vaddu)\b/.test(t)) return { type: 'discard' };
+  // Removing one medicine is checked before Discard, so "cancel cetirizine" never discards the visit.
+  m = t.match(REMOVE_PRE_RE);
+  if (m) {
+    const r = removalCommand(m[2], m[1], record);
+    if (r) return r;
+  }
+  // Hindi / Telugu put the verb last: "amoxicillin hatao", "amoxicillin teeseyi", "cetirizine vaddu".
+  m = bare.match(REMOVE_POST_RE);
+  if (m) {
+    const r = removalCommand(m[1], m[2], record);
+    if (r) return r;
+  }
+  if (DISCARD_RE.test(bare) || (/\bdiscard\b/.test(t) && !findMedicationMentions(t).length)) return { type: 'discard' };
   if (/\b(?:read(?: it)? back|read again|repeat|phir se|malli)\b/.test(t)) return { type: 'readback' };
 
-  m = t.match(/\b(?:remove|delete|drop|stop|discontinue|hatao|teeseyi)\s+([a-z][a-z +-]*)/);
-  if (m) {
-    const i = matchMedicationIndex(m[1], record);
-    if (i >= 0) return { type: 'removeMed', index: i };
-  }
-  // Hindi / Telugu put the verb last: "amoxicillin hatao", "amoxicillin teeseyi".
-  m = t.match(/^([a-z][a-z +-]*?)\s+(?:remove|delete|stop|hatao|teeseyi|band karo|band kar do|aapandi|apandi|aapeyandi)\b/);
-  if (m) {
-    const i = matchMedicationIndex(m[1], record);
-    if (i >= 0) return { type: 'removeMed', index: i };
-  }
   const ADD_VERB = /^(?:(?:please|ok|okay|and|also|then)\s+)*(?:add|also add|give|also give|start|prescribe|plus|one more(?: medicine)?|new medicine)\s+(?:(?:one more|another|a|the|tablet|tab|capsule|cap|syrup|medicine)\s+)*(.+)$/;
   for (const re of [ADD_VERB, /^(.+?)\s+(?:add|also add)\s*(?:karo|karein|kar do|kijiye|cheyyi|cheyyandi|cheyandi)?$/]) {
     m = t.match(re);
@@ -633,6 +700,11 @@ export function parseCommand(rawText, record) {
   const fu = findFollowUp(t);
   if (fu) return { type: 'followUp', days: fu.days };
 
+  // Durations said in the command; after a self-correction ("5 days, no, make it 3 days") the last one wins.
+  const durations = [...t.matchAll(DURATION_RE_G)];
+  const duration = durations.length ? durations[durations.length > 1 && CORRECTION_RE.test(t) ? durations.length - 1 : 0] : null;
+  const durationDays = duration ? Math.round(Number(duration[1]) * unitToDays(duration[2])) : null;
+
   // A medicine already on the record, said again with new details: "paracetamol 500 mg twice daily for 5 days".
   const restated = parseTranscript(t);
   if (restated.medications.length === 1 && !/\b(?:add|give|start|prescribe|change|make|set)\b/.test(t)) {
@@ -640,27 +712,36 @@ export function parseCommand(rawText, record) {
     const i = matchMedicationIndex(nm.spoken || nm.drug, record);
     const has = nm.strength != null || nm.frequency || nm.durationDays != null || nm.asNeeded || nm.ongoing || nm.instructions;
     if (i >= 0 && has && (nm.strength != null || [nm.frequency, nm.durationDays, nm.instructions].filter((x) => x != null && x !== '').length > 1)) {
+      if (nm.durationDays != null && durationDays != null) nm.durationDays = durationDays;
       return { type: 'updateMed', index: i, med: nm };
     }
   }
-  m = t.match(/\b(?:change|make|set)\s+(?:the\s+)?(?:dose\s+(?:of\s+)?)?([a-z][a-z +-]*?)\s+(?:(?:to|as|into)\s+)?(\d+(?:\.\d+)?)\s*(mg|mcg|gm|g|ml|iu)?\b/);
-  if (m) {
+
+  const named = matchMedicationIndex(t, record);
+  const pronoun = EDIT_PRONOUN_RE.test(t);
+  // "change X to N …", "make it N …": the word after the number decides. Days/weeks are a duration and
+  // "times"/"baar" a frequency (both handled below); mg/ml/units are a strength. A bare number is a
+  // strength only when it is one of the medicine's usual strengths; otherwise ask, and change nothing.
+  m = t.match(CHANGE_TO_NUMBER_RE);
+  if (m && !TIME_UNIT_WORD_RE.test(m[3] || '') && !COUNT_UNIT_WORD_RE.test(m[3] || '')) {
     let i = matchMedicationIndex(m[1], record);
-    if (i < 0 && /^(?:it|dose|that|this)$/.test(m[1].trim()) && record.medications?.length) i = record.medications.length - 1;
-    if (i >= 0) return { type: 'setStrength', index: i, value: Number(m[2]), unit: m[3] ? normalizeUnit(m[3]) : '' };
+    if (i < 0 && /^(?:it|dose|that|this)$/.test(m[1].trim())) i = editTarget(record, named, 'strength', true);
+    if (i >= 0) {
+      const value = Number(m[2]);
+      if (STRENGTH_UNIT_WORD_RE.test(m[3] || '')) return { type: 'setStrength', index: i, value, unit: normalizeUnit(m[3]) };
+      const entry = FORMULARY.find((f) => f.name === meds[i].drug);
+      if (entry && !entry.noStrength && entry.strengths.includes(value)) return { type: 'setStrength', index: i, value, unit: '' };
+      return { type: 'unknown', ask: `${meds[i].drug} ${value}: did you mean ${value} milligrams or ${value} days? Please say it with the unit.` };
+    }
   }
 
-  const dur = t.match(DURATION_RE);
   const freqRule = FREQ_RULES.find((r) => r.re.test(t));
-  const named = matchMedicationIndex(t, record);
-  if (dur) {
-    let i = named;
-    if (i < 0) i = firstMissing(record, 'duration');
-    if (i >= 0) return { type: 'setDuration', index: i, days: Math.round(Number(dur[1]) * unitToDays(dur[2])) };
+  if (duration) {
+    const i = editTarget(record, named, 'duration', pronoun);
+    if (i >= 0) return { type: 'setDuration', index: i, days: durationDays };
   }
   if (freqRule) {
-    let i = named;
-    if (i < 0) i = firstMissing(record, 'frequency');
+    const i = editTarget(record, named, 'frequency', pronoun);
     if (i >= 0) return { type: 'setFrequency', index: i, frequency: freqRule.out.frequency || 'as needed (SOS)', asNeeded: !!freqRule.out.asNeeded };
   }
   if (ONGOING_RE.test(t) && named >= 0) return { type: 'setOngoing', index: named };
