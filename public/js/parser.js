@@ -4,6 +4,7 @@
 
 import { FORMULARY, emptyRecord, applyUnitAssumptions, normalizeUnit, normalizePhone } from './clinical.js';
 import { romanizeIndic, skeleton } from './translit.js';
+import { KNOWN_DRUGS } from './known-drugs.js';
 
 // ---------- vocabulary ----------
 const DAY_UNITS = 'days?|din|dino|dinon|roju|rojulu|rojula';
@@ -245,10 +246,20 @@ function pickStrength(text) {
 
 const titleCase = (s) => String(s || '').toLowerCase().replace(/(^|[\s'-])([a-z])/g, (m, p, c) => p + c.toUpperCase());
 
+// The drug name for a mention. A misheard name matched to the formulary keeps what was heard
+// ("citrizine" -> Cetirizine, heardAs "citrizine"); a formulary name or brand said exactly gets no heardAs.
+// A drug that is not in the formulary keeps its spoken name and is flagged unlisted, so the doctor confirms it.
+function drugFields(entry, spoken) {
+  const said = String(spoken || '').trim();
+  if (!entry) return said ? { drug: titleCase(said), unlisted: true, heardAs: said } : { drug: '' };
+  const exact = !said || [entry.name.toLowerCase(), ...entry.aliases].includes(said.toLowerCase());
+  return exact ? { drug: entry.name } : { drug: entry.name, heardAs: said };
+}
+
 export function parseMedication(entry, spoken, segment) {
   let work = ` ${segment} `;
   const med = {
-    drug: entry ? entry.name : titleCase(spoken),
+    ...drugFields(entry, spoken),
     spoken: String(spoken || '').trim(),
     strength: null, unit: '', unitAssumed: false,
     frequency: '', asNeeded: false,
@@ -364,17 +375,58 @@ function editDistance(a, b) {
   }
   return prev[b.length];
 }
+
+// Real drugs (known-drugs.js) are never "corrected" into a different formulary drug: lorazepam is not
+// Clonazepam, esomeprazole is not Omeprazole. Fuzzy matching is only for misheard words that are not drugs.
+const FORMULARY_NAMES = new Map();
+for (const entry of FORMULARY) {
+  for (const a of [entry.name.toLowerCase(), ...entry.aliases]) if (!FORMULARY_NAMES.has(a)) FORMULARY_NAMES.set(a, entry);
+}
+const OTHER_DRUGS = [...KNOWN_DRUGS].filter((d) => !FORMULARY_NAMES.has(d));
+const OTHER_DRUG_WORDS = new Set(OTHER_DRUGS.filter((d) => /^[a-z]+$/.test(d)));
+const OTHER_DRUG_PHRASES = OTHER_DRUGS.filter((d) => /\s/.test(d)).sort((a, b) => b.length - a.length);
+
+// The drug a word names exactly (a formulary entry, or a real drug outside the formulary), else null.
+function drugIdentity(word) {
+  const entry = FORMULARY_NAMES.get(word);
+  if (entry) return entry.name;
+  return OTHER_DRUG_WORDS.has(word) ? word : null;
+}
+
 export function closeDrugName(word, name) {
   const w = String(word || '').toLowerCase();
   const n = String(name || '').toLowerCase();
   if (w.length < 5 || n.length < 5 || !/^[a-z]+$/.test(w) || !/^[a-z]+$/.test(n)) return false;
   if (w === n) return true;
+  // Two different real drugs are never close, however alike they sound.
+  const a = drugIdentity(w);
+  const b = drugIdentity(n);
+  if (a && b && a !== b) return false;
   const sw = skeleton(w);
   if (sw.length >= 4 && sw === skeleton(n)) return true;
   return editDistance(w, n) <= (n.length >= 8 ? 2 : 1);
 }
 const FUZZY_NAMES = FORMULARY.flatMap((entry) => [entry.name.toLowerCase(), ...entry.aliases].filter((a) => /^[a-z]+$/.test(a) && a.length >= 5).map((alias) => ({ alias, entry })));
+
+/**
+ * A real drug that is not in the formulary: said exactly ("lorazepam"), or with a one-letter slip
+ * ("lorazapam") when that is nearer to it than to any formulary name. Returns the drug's name, or null.
+ */
+export function knownUnlistedDrug(word) {
+  const w = String(word || '').toLowerCase();
+  if (!/^[a-z]+$/.test(w) || FORMULARY_NAMES.has(w)) return null;
+  if (OTHER_DRUG_WORDS.has(w)) return w;
+  if (w.length < 7) return null;
+  let near = null;
+  for (const d of OTHER_DRUG_WORDS) if (editDistance(w, d) === 1) { near = d; break; }
+  if (!near) return null;
+  const sw = skeleton(w);
+  const formularyAsNear = FUZZY_NAMES.some(({ alias }) => editDistance(w, alias) <= 1 || (sw.length >= 4 && sw === skeleton(alias)));
+  return formularyAsNear ? null : near;
+}
+
 export function fuzzyFormulary(word) {
+  if (knownUnlistedDrug(word)) return null;
   const hit = FUZZY_NAMES.find(({ alias }) => closeDrugName(word, alias));
   return hit ? hit.entry : null;
 }
@@ -393,6 +445,18 @@ const NON_DRUG_WORDS = new Set([
   'fasting', 'random', 'weight', 'temperature', 'temp', 'pulse', 'blood', 'pressure', 'glucose', 'about', 'around',
 ]);
 const UNKNOWN_DRUG_RE = /(?<![\w-])([a-z][a-z-]{3,})\s+(\d+(?:\.\d+)?)\s*(mg|mcg|gm|g|ml|iu)\b/gi;
+const OTHER_DRUG_PHRASE_RE = OTHER_DRUG_PHRASES.length
+  ? new RegExp(`(?<![\\w-])(?:${OTHER_DRUG_PHRASES.map(escapeRe).join('|')})(?![\\w-])`, 'gi')
+  : null;
+const DOSE_WITH_UNIT_RE = /(?<![\w.])\d+(?:\.\d+)?\s*(?:mg|mcg|gm|g|ml|iu|units?)\b/i;
+
+// A drug outside the formulary said without a dose is only taken as a prescription when a dose, timing
+// or duration follows in the same clause ("lorazepam at bedtime for 7 days"), never from history or
+// allergies ("allergic to penicillin", "on thyroxine since 5 years").
+function prescribedAfter(text, end) {
+  const tail = text.slice(end).split(CLAUSE_SPLIT)[0].slice(0, 80);
+  return DOSE_WITH_UNIT_RE.test(tail) || DOSING_PATTERN_RE.test(tail) || DURATION_RE.test(tail) || FREQ_RULES.some((r) => r.re.test(tail));
+}
 
 export function findMedicationMentions(text) {
   const found = [];
@@ -401,6 +465,16 @@ export function findMedicationMentions(text) {
     let m;
     while ((m = re.exec(text))) found.push({ index: m.index, end: m.index + m[0].length, entry, spoken: m[0] });
   }
+  // Two-word drugs outside the formulary ("folic acid 5 mg"), kept whole instead of as "Acid".
+  if (OTHER_DRUG_PHRASE_RE) {
+    OTHER_DRUG_PHRASE_RE.lastIndex = 0;
+    let p;
+    while ((p = OTHER_DRUG_PHRASE_RE.exec(text))) {
+      const end = p.index + p[0].length;
+      if (prescribedAfter(text, end)) found.push({ index: p.index, end, entry: null, spoken: p[0] });
+    }
+  }
+  // Any word followed by a dose: a formulary drug (possibly misheard), else an unlisted drug under its spoken name.
   UNKNOWN_DRUG_RE.lastIndex = 0;
   let u;
   while ((u = UNKNOWN_DRUG_RE.exec(text))) {
@@ -408,13 +482,16 @@ export function findMedicationMentions(text) {
     if (NON_DRUG_WORDS.has(word)) continue;
     found.push({ index: u.index, end: u.index + u[1].length, entry: fuzzyFormulary(word), spoken: u[1] });
   }
-  // Misspelled formulary names without a dose ("add citrizine at night").
+  // Without a dose: misspelled formulary names ("add citrizine at night"), and real drugs outside the
+  // formulary when a timing or duration follows ("lorazepam at bedtime for 7 days").
   const WORD_RE = /(?<![\w-])([a-z]{5,})(?![\w-])/gi;
   let w;
   while ((w = WORD_RE.exec(text))) {
     if (NON_DRUG_WORDS.has(w[1].toLowerCase()) || found.some((f) => w.index >= f.index && w.index < f.end)) continue;
+    const end = w.index + w[1].length;
     const entry = fuzzyFormulary(w[1]);
-    if (entry) found.push({ index: w.index, end: w.index + w[1].length, entry, spoken: w[1] });
+    if (entry) found.push({ index: w.index, end, entry, spoken: w[1] });
+    else if (knownUnlistedDrug(w[1]) && prescribedAfter(text, end)) found.push({ index: w.index, end, entry: null, spoken: w[1] });
   }
   found.sort((a, b) => a.index - b.index || b.end - a.end);
   const result = [];

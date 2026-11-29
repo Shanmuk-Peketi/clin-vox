@@ -17,7 +17,7 @@ export const FORMULARY = [
   { name: 'Omeprazole', aliases: ['omeprazole', 'omez'], strengths: [20, 40], unit: 'mg' },
   { name: 'Cetirizine', aliases: ['cetirizine', 'cetzine', 'okacet'], strengths: [10], unit: 'mg' },
   { name: 'Levocetirizine', aliases: ['levocetirizine', 'levocet'], strengths: [5], unit: 'mg' },
-  { name: 'Montelukast', aliases: ['montelukast', 'montair'], strengths: [4, 5, 10], unit: 'mg' },
+  { name: 'Montelukast', aliases: ['montelukast', 'montair', 'montek'], strengths: [4, 5, 10], unit: 'mg' },
   { name: 'Salbutamol', aliases: ['salbutamol', 'asthalin'], strengths: [2, 4], unit: 'mg' },
   { name: 'Ibuprofen', aliases: ['ibuprofen', 'brufen'], strengths: [200, 400, 600], unit: 'mg' },
   { name: 'Diclofenac', aliases: ['diclofenac', 'voveran'], strengths: [50, 75, 100], unit: 'mg' },
@@ -33,6 +33,14 @@ export const FORMULARY = [
   { name: 'Clonazepam', aliases: ['clonazepam'], strengths: [0.25, 0.5, 1, 2], unit: 'mg' },
   { name: 'Clonidine', aliases: ['clonidine'], strengths: [0.1, 0.2], unit: 'mg' },
   { name: 'Vitamin D3', aliases: ['vitamin d3', 'cholecalciferol'], strengths: [60000], unit: 'IU' },
+  // Fixed-dose combinations: the brand names one product with two drugs, so it must never be saved as
+  // just one of them ("Pan D" is not Pantoprazole). The strength is the first drug's, as doctors say it ("Pan D 40").
+  { name: 'Pantoprazole + Domperidone', aliases: ['pan d', 'pan-d', 'pantop d', 'pantop-d', 'pantoprazole domperidone', 'pantoprazole with domperidone', 'pantoprazole plus domperidone'], strengths: [40], unit: 'mg' },
+  { name: 'Pantoprazole + Domperidone SR', aliases: ['pan dsr', 'pan-dsr', 'pan d sr', 'pantop dsr', 'pantop-dsr'], strengths: [40], unit: 'mg' },
+  { name: 'Montelukast + Levocetirizine', aliases: ['montair lc', 'montair-lc', 'montek lc', 'montek-lc', 'montelukast lc', 'levocet m', 'levocet-m', 'montelukast levocetirizine', 'montelukast with levocetirizine', 'montelukast plus levocetirizine'], strengths: [4, 10], unit: 'mg' },
+  { name: 'Ibuprofen + Paracetamol', aliases: ['combiflam', 'ibuprofen paracetamol', 'ibuprofen with paracetamol', 'ibuprofen plus paracetamol'], strengths: [400], unit: 'mg' },
+  { name: 'Telmisartan + Hydrochlorothiazide', aliases: ['telma h', 'telma-h', 'telmisartan hydrochlorothiazide', 'telmisartan with hydrochlorothiazide'], strengths: [40, 80], unit: 'mg' },
+  { name: 'Telmisartan + Amlodipine', aliases: ['telma am', 'telma-am', 'telmisartan amlodipine', 'telmisartan with amlodipine'], strengths: [40, 80], unit: 'mg' },
   { name: 'ORS', aliases: ['ors', 'oral rehydration solution', 'electral'], strengths: [], unit: 'sachet', noStrength: true },
 ];
 
@@ -124,6 +132,10 @@ export function sanitizeRecord(raw) {
   r.medications = arr(raw.medications)
     .map((m) => ({
       drug: str(m?.drug),
+      // heardAs: the name actually heard when it was matched to a formulary drug, or for an unlisted drug.
+      // unlisted: the drug is not in the formulary (always recomputed, so an edited name stays honest).
+      ...(str(m?.heardAs) ? { heardAs: str(m.heardAs) } : {}),
+      ...(str(m?.drug) && !findFormularyEntry(m.drug) ? { unlisted: true } : {}),
       spoken: str(m?.spoken),
       strength: num(m?.strength),
       unit: normalizeUnit(m?.unit),
