@@ -226,11 +226,20 @@ dialog::backdrop { background: rgba(15, 23, 42, 0.45); }
 .noscript { padding: 20px; text-align: center; }
 
 /* ---------- small screens ---------- */
+/* OPD summary (home) */
+.opd-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 12px; margin: 8px 0 14px; }
+.stat { background: var(--primary-soft); border-radius: 12px; padding: 12px 14px; display: flex; flex-direction: column; gap: 2px; }
+.stat strong { font-size: 1.6rem; color: var(--primary-2); line-height: 1.1; }
+.stat span { color: var(--muted); font-size: 0.85rem; }
+.opd-lists p { margin: 6px 0; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.small { font-size: 0.82rem; }
+.chip-count { margin-left: 6px; color: var(--primary-2); }
+
 @media (max-width: 900px) {
   .topbar { gap: 8px; padding: 8px 12px; }
   #btn-settings { margin-left: auto; }
-  .badges { order: 3; flex-basis: 100%; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
-  .badge { font-size: 0.75rem; }
+  .badges { order: 3; flex-basis: 100%; gap: 6px; }
+  .badge { font-size: 0.75rem; padding: 3px 8px; }
   main { padding: 16px 12px 140px; }
   .capture-grid, .review-grid { grid-template-columns: 1fr; }
   .transcript-card { position: static; }

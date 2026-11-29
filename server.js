@@ -5,7 +5,7 @@ import http from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { extname, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { sanitizeRecord, FREQUENCIES } from './public/js/clinical.js';
+import { sanitizeRecord, applyRecordPatch, FREQUENCIES } from './public/js/clinical.js';
 
 const ROOT = resolve(fileURLToPath(new URL('./public', import.meta.url)));
 const PORT = Number(process.env.PORT) || 3000;
@@ -44,7 +44,8 @@ Return ONLY a JSON object with exactly these keys:
   "diagnosis": string,
   "medications": [{"drug": string, "strength": number|null, "unit": "mg"|"mcg"|"g"|"ml"|"IU"|"sachet"|"", "frequency": one of ${JSON.stringify([...FREQUENCIES, ''])}, "asNeeded": boolean, "durationDays": number|null, "ongoing": boolean, "instructions": string}],
   "advice": [string],
-  "followUpDays": number|null
+  "followUpDays": number|null,
+  "missingOrUnclear": [string]
 }
 Rules:
 - Write symptoms and findings as short English clinical terms (e.g. "pet dard" -> "Abdominal pain", "ulti" -> "Vomiting").
@@ -53,7 +54,24 @@ Rules:
 - Self-corrections: "500, no, make it 650" means 650.
 - "continue" means an ongoing medicine: ongoing=true and durationDays=null.
 - Convert weeks to days (x7) and months to days (x30).
-- NEVER invent values. If the doctor did not say a strength, unit, frequency or duration, use null or "".`;
+- NEVER invent values. If the doctor did not say a strength, unit, frequency or duration, use null or "".
+- "missingOrUnclear" lists the fields that were not said or that you are unsure about, as paths such as
+  "patient.name", "patient.age", "diagnosis", "followUpDays", "complaints.0.durationDays",
+  "medications.0.strength", "medications.0.unit", "medications.0.frequency", "medications.0.durationDays" (0-based index).`;
+
+const COMMAND_PROMPT = `You edit a structured outpatient record using a doctor's spoken voice command.
+The command may mix English with Hindi or Telugu. You receive the current record as JSON and the command.
+Return ONLY a JSON object: {"ops": [...], "reply": string}
+- "ops" is a JSON Patch (RFC 6902 subset). Each op is {"op": "add"|"replace"|"remove", "path": string, "value": any}.
+- Allowed paths: /patient/name, /patient/age, /patient/sex, /diagnosis, /followUpDays, /findings/-, /advice/-,
+  /complaints/-, /complaints/<i>, /complaints/<i>/symptom, /complaints/<i>/durationDays,
+  /medications/-, /medications/<i>, and /medications/<i>/<field> where field is one of
+  drug, strength, unit, frequency, asNeeded, durationDays, ongoing, instructions. <i> is the 0-based index in the record you were given.
+- A new medication (add to /medications/-) is an object with the same fields as the existing medications.
+- frequency must be one of ${JSON.stringify(FREQUENCIES)}. Units: mg, mcg, g, ml, IU, sachet. Durations are in days (weeks x7, months x30).
+- "reply" is a very short confirmation to read aloud, e.g. "Paracetamol set to 500 mg".
+- Never confirm, save or discard the record: only edit fields. NEVER invent values the doctor did not say.
+- If the command is not an edit you understand, return {"ops": [], "reply": ""}.`;
 
 function send(res, status, body, type = 'application/json; charset=utf-8', extra = {}) {
   res.writeHead(status, { 'Content-Type': type, 'Cache-Control': 'no-store', ...SECURITY_HEADERS, ...extra });
@@ -83,8 +101,8 @@ function extractJson(content) {
 }
 
 // One call to any OpenAI-compatible chat API (OpenAI, Gemini's OpenAI endpoint, Groq, OpenRouter, a local server...).
-// Tries JSON mode first, then retries once without it.
-async function extractWithAI(transcript, today) {
+// Tries JSON mode first, then retries once without it. Returns the parsed JSON object.
+async function chatJson(system, user) {
   let lastError;
   for (const jsonMode of [true, false]) {
     try {
@@ -96,20 +114,31 @@ async function extractWithAI(transcript, today) {
           temperature: 0,
           ...(jsonMode ? { response_format: { type: 'json_object' } } : {}),
           messages: [
-            { role: 'system', content: SYSTEM_PROMPT },
-            { role: 'user', content: `Today's date: ${today}\nTranscript:\n"""${transcript}"""` },
+            { role: 'system', content: system },
+            { role: 'user', content: user },
           ],
         }),
         signal: AbortSignal.timeout(25000),
       });
       if (!res.ok) throw new Error(`AI provider returned HTTP ${res.status}`);
       const data = await res.json();
-      return sanitizeRecord(extractJson(data?.choices?.[0]?.message?.content));
+      return extractJson(data?.choices?.[0]?.message?.content);
     } catch (err) {
       lastError = err;
     }
   }
   throw lastError;
+}
+
+async function extractWithAI(transcript, today) {
+  return sanitizeRecord(await chatJson(SYSTEM_PROMPT, `Today's date: ${today}\nTranscript:\n"""${transcript}"""`));
+}
+
+// Voice edit: the model returns a JSON patch; only whitelisted, valid ops are passed back to the browser.
+async function commandWithAI(command, record) {
+  const reply = await chatJson(COMMAND_PROMPT, `Current record:\n${JSON.stringify(record)}\nVoice command:\n"""${command}"""`);
+  const { applied } = applyRecordPatch(record, reply?.ops);
+  return { ops: applied, reply: typeof reply?.reply === 'string' ? reply.reply.trim().slice(0, 200) : '' };
 }
 
 async function serveStatic(pathname, res) {
@@ -152,6 +181,21 @@ const server = http.createServer(async (req, res) => {
         return send(res, 200, { source: 'ai', model: LLM_MODEL, record });
       } catch (err) {
         console.error(`[extract] AI unavailable: ${err.message}`); // never log the transcript
+        return send(res, 502, { error: 'ai_unavailable', message: err.message });
+      }
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/command') {
+      if (!LLM_API_KEY) return send(res, 501, { error: 'key_not_set', message: 'AI key not set. Voice commands use the on-device parser.' });
+      let payload;
+      try { payload = JSON.parse((await readBody(req)) || '{}'); } catch { return send(res, 400, { error: 'bad_json' }); }
+      const command = typeof payload.command === 'string' ? payload.command.trim() : '';
+      if (!command || command.length > 500) return send(res, 400, { error: 'command_required', message: 'Send a command of 1 to 500 characters.' });
+      try {
+        const result = await commandWithAI(command, sanitizeRecord(payload.record));
+        return send(res, 200, { source: 'ai', model: LLM_MODEL, ...result });
+      } catch (err) {
+        console.error(`[command] AI unavailable: ${err.message}`); // never log the command or record
         return send(res, 502, { error: 'ai_unavailable', message: err.message });
       }
     }
