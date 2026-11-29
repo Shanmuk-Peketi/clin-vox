@@ -175,6 +175,11 @@ textarea { resize: vertical; line-height: 1.5; }
 .is-missing { border-color: var(--danger) !important; background: var(--danger-soft) !important; }
 .is-warn { border-color: #f59e0b !important; background: var(--warn-soft) !important; }
 .issues { display: grid; gap: 6px; margin-bottom: 16px; }
+/* "Add more" mode banner and the buttons under the transcript */
+.banner { border-radius: var(--radius); padding: 14px 18px; margin-bottom: 20px; line-height: 1.5; }
+.banner-info { background: var(--primary-soft); color: var(--primary-2); border: 1px solid var(--primary); }
+.said-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.said { white-space: pre-line; }
 .issue { padding: 8px 12px; border-radius: 10px; font-size: 0.92rem; font-weight: 600; }
 .issue-block { background: var(--danger-soft); color: var(--danger); }
 .issue-warn { background: var(--warn-soft); color: var(--warn); }
@@ -263,3 +268,71 @@ dialog::backdrop { background: rgba(15, 23, 42, 0.45); }
   .rx { border: none; box-shadow: none; padding: 0; max-width: none; }
   .rx-table th, .rx-table td { font-size: 9.5pt; padding: 4px; }
 }
+
+/* Small print, focus for icon/chip buttons, and headings focused on screen change */
+.small { font-size: 0.85rem; margin: 4px 0 8px; }
+.icon-btn:focus-visible, .chip-btn:focus-visible { outline: 3px solid var(--primary); outline-offset: 2px; }
+[tabindex="-1"]:focus { outline: none; }
+#btn-ondevice { margin-top: 8px; }
+
+/* ---------- Nurse / doctor workflow ---------- */
+.chip-ai { background: var(--ai-soft); color: var(--ai); border-color: #c7d2fe; }
+.chip-strong { font-weight: 700; border-color: var(--primary); }
+.btn-lg { min-height: 52px; font-size: 1.05rem; padding: 0 22px; }
+.btn-xs { min-height: 30px; padding: 0 10px; font-size: 0.8rem; margin-left: auto; }
+.hero-actions { display: flex; flex-direction: column; gap: 10px; align-items: stretch; }
+
+.hero-roles h1 { margin-top: 0; }
+.role-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px; margin-top: 16px; }
+.role-card {
+  display: flex; flex-direction: column; gap: 8px; align-items: flex-start; text-align: left;
+  padding: 24px; border: 2px solid var(--line); border-radius: var(--radius); background: var(--card);
+  font: inherit; color: var(--ink); cursor: pointer; min-height: 160px;
+}
+.role-card:hover, .role-card:focus-visible { border-color: var(--primary); background: #f0fdfa; outline: none; }
+.role-card strong { font-size: 1.35rem; }
+.role-card span:last-child { color: var(--muted); }
+.role-icon { font-size: 2.2rem; }
+
+.queue { display: grid; gap: 8px; }
+.queue-row {
+  display: grid; grid-template-columns: 52px 1fr auto auto; gap: 12px; align-items: center;
+  padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--card);
+}
+.queue-row.with-doctor { border-color: #c7d2fe; background: #f8faff; }
+.queue-row.done { opacity: 0.7; }
+.token {
+  display: grid; place-items: center; width: 44px; height: 44px; border-radius: 12px;
+  background: var(--primary-soft); color: var(--primary-2); font-weight: 800; font-size: 1.2rem;
+}
+.q-main small { display: block; color: var(--ink-2); margin-top: 2px; }
+.q-status { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; justify-content: flex-end; }
+
+.search { width: 100%; min-height: 44px; padding: 0 14px; border: 1px solid var(--line); border-radius: 10px; font: inherit; }
+.search-list { display: grid; gap: 6px; margin-top: 10px; }
+#search-results .hist, .hist-picked { margin-top: 12px; }
+
+.side { display: grid; gap: 0; min-width: 0; }
+.history-card h2 { margin-top: 0; }
+.hist { display: grid; gap: 10px; }
+.hist-rx, .hist-intake { border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; background: #fcfcfd; }
+.hist-rx header, .hist-intake header { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin-bottom: 4px; }
+.hist-rx p, .hist-intake p { margin: 4px 0; font-size: 0.92rem; }
+.hist-meds { margin: 6px 0; padding-left: 18px; font-size: 0.92rem; }
+.hist-note { color: var(--ai); }
+.hist-new { padding: 10px 12px; border-radius: 12px; background: var(--primary-soft); color: var(--primary-2); margin: 0; }
+.rx-mini { font-family: Georgia, serif; font-weight: 700; color: var(--primary); }
+
+.suggest { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 12px; padding: 10px; border-radius: 12px; background: #f0fdfa; }
+.f-phone { flex: 0 1 170px; }
+
+@media (max-width: 700px) {
+  .queue-row { grid-template-columns: 44px 1fr; }
+  .q-status, .q-action { grid-column: 2; justify-content: flex-start; }
+}
+.side .transcript-card { position: static; }
+.hist .rx-label { min-width: 84px; }
+.record textarea[data-path="notes"] { width: 100%; }
+.chip-ready { background: #fff7ed; color: #c2410c; border-color: #fed7aa; }
+.card-ready.has-items { border: 2px solid #fdba74; }
+.queue-row.ready { border-color: #fed7aa; }

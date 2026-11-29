@@ -1,12 +1,17 @@
 // ClinVox: app shell. Views: home → capture (speak) → review (check, voice commands) → prescription.
-import { parseTranscript, parseCommand } from './parser.js';
+import { parseTranscript, parseCommand, mergeRecords } from './parser.js';
 import {
   validateRecord, buildReadBack, buildRxText, sanitizeRecord, applyUnitAssumptions, applyRecordPatch, shiftFieldPaths,
   FREQUENCIES, UNITS, formatDose, formatFrequency, formatDuration, formatDays, formatDate, addDays,
+  emptyRecord, patientHistory, normalizePhone,
 } from './clinical.js';
-import { Listener, speak, stopSpeaking, recognitionSupported, synthesisSupported, speechErrorMessage } from './speech.js';
+import { Listener, speak, stopSpeaking, recognitionSupported, synthesisSupported, speechErrorMessage, onDeviceStatus, installOnDevice } from './speech.js';
 import { toFhirBundle } from './fhir.js';
-import { loadVisits, saveVisits, loadSettings, saveSettings } from './store.js';
+import { loadSettings, saveSettings, loadDraft, saveDraft } from './store.js';
+import {
+  fetchClinic, createAppointment, updateAppointment, saveVisit, clearAll, migrateLocalVisits,
+  useLocalStore, storeMode, setPin, PinRequired,
+} from './clinicApi.js';
 import { summarizeDay, visitsToCsv } from './report.js';
 
 const LANGS = [
@@ -23,18 +28,32 @@ const SAMPLES = [
   { label: 'Self-correction', lang: 'en-IN', text: 'Patient Ravi, 30, headache since yesterday; Paracetamol 500, no, make it 650 mg SOS, review in three days.' },
 ];
 
+// Nurse intake samples: patient details and vitals, no medicines.
+const INTAKE_SAMPLES = [
+  { label: 'English', lang: 'en-IN', text: 'Patient Ravi Kumar, 35, male, mobile 98765 43210, fever and body pain for two days, BP 130/80, temperature 101, pulse 92, weight 68 kg.' },
+  { label: 'Hindi', lang: 'hi-IN', text: 'मरीज का नाम सुनीता है 35 साल महिला मोबाइल 9988776655 पेट दर्द और उल्टी दो दिन से बीपी 110/70 टेम्परेचर 99 वजन 58 किलो' },
+  { label: 'Telugu', lang: 'te-IN', text: 'లక్ష్మి గారు 58 సంవత్సరాలు ఆడ ఫోన్ 9123456789 తల నొప్పి మూడు రోజుల నుండి బీపీ 140/90 షుగర్ 210 బరువు 70 కిలోలు' },
+];
+
 const MIC_ICON = '<svg viewBox="0 0 24 24" width="52" height="52" aria-hidden="true"><path fill="currentColor" d="M12 14a3 3 0 0 0 3-3V5a3 3 0 1 0-6 0v6a3 3 0 0 0 3 3Zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-3.08A7 7 0 0 0 19 11h-2Z"/></svg>';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const newId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+// YYYY-MM-DD in the clinic's local time zone (toISOString() would give the UTC date).
+const localDate = (d = new Date()) => { const x = new Date(d); return `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, '0')}-${String(x.getDate()).padStart(2, '0')}`; };
 const timeOf = (d) => new Date(d).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' });
 
 const state = {
   view: 'home',
   settings: loadSettings(),
-  visits: loadVisits(),
+  visits: [], // saved prescriptions (from the clinic store)
+  appointments: [], // nurse intakes in the queue (from the clinic store)
+  clinicSig: '',
+  flow: 'consult', // what the capture screen is for: 'intake' (nurse) or 'consult' (doctor)
+  search: '',
+  searchPick: null,
   config: { llmEnabled: false, model: null, provider: null, message: 'AI key not set: using the on-device parser' },
   language: 'en-IN',
   transcript: '',
@@ -45,10 +64,38 @@ const state = {
   stopRequested: false,
   spaceHeld: false,
   command: { listener: null, active: false, heard: '' },
+  // On-device speech status for the current language: see onDeviceStatus() in speech.js.
+  speech: { lang: '', status: 'unknown' },
+  discardArmedUntil: 0,
+  extracting: false,
 };
+state.draft = loadDraft();
+state.role = state.settings.role || null; // 'nurse' | 'doctor', remembered on this device
 state.language = state.settings.language;
 
 // ---------- shell ----------
+// ---------- speech mode: on-device first, cloud only if allowed ----------
+// 'local': audio stays on this device. 'cloud': the browser's speech service. 'off': type or Wispr Flow.
+function speechMode() {
+  if (!recognitionSupported()) return 'off';
+  if (state.speech.status === 'available') return 'local';
+  return state.settings.allowCloudSpeech ? 'cloud' : 'off';
+}
+const micAvailable = () => speechMode() !== 'off';
+
+async function refreshSpeechStatus() {
+  const lang = state.language;
+  const status = await onDeviceStatus(lang);
+  if (lang !== state.language) return; // language changed meanwhile
+  state.speech = { lang, status };
+  renderBadges();
+  if (state.view === 'capture') updateMicUI();
+}
+
+function persistDraft() {
+  saveDraft(state.draft);
+}
+
 function show(view) {
   if (state.view === 'capture' && view !== 'capture') stopListening(true);
   if (view !== 'review') stopCommandListening();
@@ -59,7 +106,11 @@ function show(view) {
     if (v !== view) el.innerHTML = ''; // no stale screens left in the page
   }
   ({ home: renderHome, capture: renderCapture, review: renderReview, rx: renderRx })[view]();
+  persistDraft();
   window.scrollTo({ top: 0 });
+  // Move keyboard / screen-reader focus to the new screen's heading.
+  const heading = $(`#view-${view} h1, #view-${view} h2`);
+  if (heading) { heading.tabIndex = -1; heading.focus({ preventScroll: true }); }
 }
 
 let toastTimer;
@@ -73,27 +124,21 @@ function toast(message, kind = 'info') {
 }
 
 function renderBadges() {
-  const sr = recognitionSupported();
+  const mode = speechMode();
   const ai = state.config.llmEnabled;
+  const speech = {
+    local: ['badge-local', 'Processing: Local', 'Speech is recognised on this device. Audio never leaves it.'],
+    cloud: ['badge-warn', 'Processing: Cloud (demo)', 'On-device speech is not available for this language in this browser, so the browser speech service processes the audio (it may be in the cloud). ClinVox never stores audio. Turn this off in Settings.'],
+    off: ['badge-warn', 'Speech: type or Wispr Flow', recognitionSupported() ? 'On-device speech is not available for this language and cloud speech is off in Settings.' : 'Use Chrome or Edge for the live mic, or dictate into the text box with Wispr Flow.'],
+  }[mode];
   $('#badges').innerHTML = `
-    <span class="badge ${sr ? '' : 'badge-warn'}" title="${sr ? 'Live dictation uses the browser speech service, which may process audio in the cloud. ClinVox never stores audio.' : 'Use Chrome or Edge for the live mic, or dictate into the text box with Wispr Flow.'}">🎙 ${sr ? 'Processing: Cloud (demo)' : 'Speech: type or Wispr Flow'}</span>
+    <span class="badge ${speech[0]}" title="${esc(speech[2])}">🎙 ${speech[1]}</span>
     <span class="badge ${ai ? 'badge-ai' : 'badge-local'}" title="${esc(state.config.message)}">🧠 Extraction: ${ai ? `AI · ${esc(state.config.model)}` : 'Local · AI key not set'}</span>
-    <span class="badge badge-local" title="Visits are stored only in this browser">🔒 Records stay on this device</span>`;
+    <span class="badge ${ai ? 'badge-warn' : 'badge-local'}" title="${ai ? 'Records stay in the clinic (this ClinVox server). The transcript text, never audio, is sent to the AI model for extraction.' : 'Records stay in the clinic, on this ClinVox server. Nothing is sent to any cloud.'}">🔒 ${ai ? 'Records in the clinic · text sent to AI' : 'Records stay in the clinic'}</span>`;
 }
 
 // ---------- home ----------
-function visitRow(v) {
-  const meds = (v.medications || []).map((m) => m.drug).join(', ') || 'No medicines';
-  const isToday = new Date(v.confirmedAt).toDateString() === new Date().toDateString();
-  const sub = [v.patient?.age != null ? `${v.patient.age} yrs` : '', v.patient?.sex].filter(Boolean).join(' · ');
-  return `<button class="visit" type="button" data-visit="${esc(v.id)}">
-      <span class="visit-time">${timeOf(v.confirmedAt)}<small>${isToday ? 'today' : formatDate(v.confirmedAt)}</small></span>
-      <span class="visit-name">${esc(v.patient?.name || 'Unnamed')}<small>${esc(sub)}</small></span>
-      <span class="visit-meds">${esc(meds)}</span>
-      <span class="chip chip-ok">Confirmed${v.confirmedBy === 'voice' ? ' by voice' : ''}</span>
-    </button>`;
-}
-
+// Structured OPD data for the clinic or health department (Activity 3): today's numbers + CSV export.
 function opdSummary() {
   if (!state.visits.length) return '';
   const s = summarizeDay(state.visits);
@@ -116,62 +161,387 @@ function opdSummary() {
     </div>`;
 }
 
+function visitRow(v) {
+  const meds = (v.medications || []).map((m) => m.drug).join(', ') || 'No medicines';
+  const isToday = new Date(v.confirmedAt).toDateString() === new Date().toDateString();
+  const sub = [v.patient?.age != null ? `${v.patient.age} yrs` : '', v.patient?.sex].filter(Boolean).join(' · ');
+  return `<button class="visit" type="button" data-visit="${esc(v.id)}">
+      <span class="visit-time">${timeOf(v.confirmedAt)}<small>${isToday ? 'today' : formatDate(v.confirmedAt)}</small></span>
+      <span class="visit-name">${esc(v.patient?.name || 'Unnamed')}<small>${esc(sub)}</small></span>
+      <span class="visit-meds">${esc(meds)}</span>
+      <span class="chip chip-ok">Confirmed${v.confirmedBy === 'voice' ? ' by voice' : ''}</span>
+    </button>`;
+}
+
+// ---------- clinic data: queue + saved prescriptions ----------
+async function refreshClinic({ quiet = true } = {}) {
+  try {
+    const data = await fetchClinic();
+    const sig = JSON.stringify([data.appointments.map((a) => [a.id, a.status]), data.visits.map((v) => [v.id, v.editedAt || v.confirmedAt])]);
+    state.appointments = data.appointments || [];
+    state.visits = data.visits || [];
+    const readyIds = state.appointments.filter(isReady).map((a) => a.id);
+    if (state.role === 'nurse' && state.readyIds) {
+      const fresh = state.appointments.filter((a) => isReady(a) && !state.readyIds.includes(a.id));
+      if (fresh.length) toast(`🖨 Prescription ready to print: ${fresh.map((a) => `Token ${a.token} ${a.patient?.name || ''}`).join(', ')}`, 'ok');
+    }
+    state.readyIds = readyIds;
+    if (sig !== state.clinicSig) {
+      state.clinicSig = sig;
+      if (state.view === 'home') updateDesk();
+    } else if (state.view === 'home') {
+      updateWaitTimes();
+    }
+    return true;
+  } catch (err) {
+    if (err instanceof PinRequired) { await askPin(); return false; }
+    if (!quiet) toast(`Could not reach the clinic server: ${err.message}`, 'error');
+    return false;
+  }
+}
+
+let pinAsked = false;
+async function askPin() {
+  if (pinAsked) return;
+  pinAsked = true;
+  const pin = window.prompt('Enter the clinic PIN to see the queue and patient records:');
+  pinAsked = false;
+  if (pin != null) { setPin(pin.trim()); await refreshClinic({ quiet: false }); }
+}
+
+const sameDay = (t) => new Date(t).toDateString() === new Date().toDateString();
+const minutesSince = (t) => Math.max(0, Math.round((Date.now() - t) / 60000));
+
+// Today's queue with an estimated wait: the average of today's consultation times (3 to 30 min, default 8).
+function queueInfo() {
+  const today = state.appointments.filter((a) => sameDay(a.createdAt) && a.status !== 'cancelled').sort((a, b) => a.token - b.token);
+  const timed = today.filter((a) => a.calledAt && a.doneAt).map((a) => (a.doneAt - a.calledAt) / 60000);
+  const avg = timed.length ? Math.min(30, Math.max(3, timed.reduce((x, y) => x + y, 0) / timed.length)) : 8;
+  const waiting = today.filter((a) => a.status === 'waiting');
+  const busy = today.some((a) => a.status === 'with-doctor');
+  const eta = (a) => Math.round((waiting.indexOf(a) + (busy ? 0.5 : 0)) * avg);
+  return { today, waiting, busy, avg, eta };
+}
+
+const isReady = (a) => a.status === 'ready' || a.status === 'done';
+const vitalsOf = (x) => (x.findings || []).join(' · ');
+const complaintsOf = (x) => (x.complaints || []).map((c) => c.symptom + (c.durationDays ? ` (${formatDays(c.durationDays)})` : '')).join(', ');
+const whoLine = (p = {}) => [p.age != null && p.age !== '' ? `${p.age} yrs` : '', p.sex, p.phone ? `📞 ${p.phone}` : ''].filter(Boolean).join(' · ');
+
+function queueRow(a, info, forDoctor) {
+  const status = {
+    waiting: `<span class="chip chip-warn" data-wait="${a.createdAt}">Waiting ${minutesSince(a.createdAt)} min</span>${info.waiting.indexOf(a) === 0 ? '<span class="chip chip-ok">Next</span>' : `<span class="muted small">~${info.eta(a)} min</span>`}`,
+    'with-doctor': '<span class="chip chip-ai">With doctor</span>',
+    ready: `<span class="chip chip-ready">Ready to print</span>${a.printedAt ? '<span class="chip chip-ok">Printed</span>' : ''}`,
+    done: '<span class="chip chip-ready">Ready to print</span>',
+    completed: '<span class="chip chip-ok">Handed over ✓</span>',
+  }[a.status] || '';
+  const action = forDoctor && (a.status === 'waiting' || a.status === 'with-doctor')
+    ? `<button class="btn ${a.status === 'with-doctor' ? 'btn-primary' : ''} btn-sm" type="button" data-start="${esc(a.id)}">${a.status === 'with-doctor' ? 'Continue' : 'Start'} →</button>`
+    : !forDoctor && isReady(a) && a.visitId
+      ? `<button class="btn btn-primary btn-sm" type="button" data-print="${esc(a.id)}">🖨 Print</button>
+         <button class="btn btn-sm" type="button" data-handover="${esc(a.id)}">✓ Handed over</button>`
+      : a.visitId ? `<button class="btn btn-ghost btn-sm" type="button" data-open-visit="${esc(a.visitId)}">Prescription</button>` : '';
+  return `<div class="queue-row ${a.status}">
+      <span class="token" aria-label="Token ${a.token}">${a.token}</span>
+      <span class="q-main"><strong>${esc(a.patient?.name || 'Unnamed')}</strong> <span class="muted">${esc(whoLine(a.patient))}</span>
+        <small>${esc(complaintsOf(a) || 'No complaints recorded')}${vitalsOf(a) ? ` · ${esc(vitalsOf(a))}` : ''}</small></span>
+      <span class="q-status">${status}</span>
+      <span class="q-action">${action}</span>
+    </div>`;
+}
+
 function renderHome() {
-  const visits = [...state.visits].sort((a, b) => (b.confirmedAt || 0) - (a.confirmedAt || 0));
-  const todayCount = visits.filter((v) => new Date(v.confirmedAt).toDateString() === new Date().toDateString()).length;
+  if (!state.role) { renderRoleChooser(); return; }
+  if (state.role === 'nurse') renderNurseHome(); else renderDoctorHome();
+  updateDesk();
+}
+
+function renderRoleChooser() {
+  $('#view-home').innerHTML = `
+    <div class="card hero-roles">
+      <h1>Who is using this device?</h1>
+      <p class="muted">Speak in English, Hindi or Telugu, or a mix. The nurse records the patient and vitals; the doctor reviews, dictates the prescription, saves and prints.</p>
+      <div class="role-grid">
+        <button class="role-card" type="button" data-role="nurse"><span class="role-icon" aria-hidden="true">👩‍⚕️</span><strong>Nurse</strong><span>Patient intake and vitals by voice, past prescriptions, send to the doctor's queue</span></button>
+        <button class="role-card" type="button" data-role="doctor"><span class="role-icon" aria-hidden="true">🩺</span><strong>Doctor</strong><span>Waiting queue, patient history, dictate the prescription, “save and print”</span></button>
+      </div>
+    </div>`;
+  $$('[data-role]').forEach((b) => { b.onclick = () => setRole(b.dataset.role); });
+}
+
+function setRole(role) {
+  state.role = role;
+  state.settings = { ...state.settings, role };
+  saveSettings(state.settings);
+  renderRoleButton();
+  show('home');
+}
+
+function renderRoleButton() {
+  const b = $('#btn-role');
+  if (!b) return;
+  b.textContent = state.role === 'nurse' ? '👩‍⚕️ Nurse · switch' : state.role === 'doctor' ? '🩺 Doctor · switch' : 'Choose role';
+}
+
+function draftRow() {
+  if (!state.draft) return '';
+  const what = state.draft.kind === 'intake' ? 'Intake · not sent' : 'Draft · not saved';
+  return `<button class="visit draft" type="button" id="btn-resume"><span class="chip chip-warn">${what}</span><span class="visit-name">${esc(state.draft.patient?.name || 'Unnamed patient')}</span><span class="muted">Continue →</span></button>`;
+}
+
+function searchCard() {
+  return `<div class="card">
+      <div class="card-head"><h2>Find a patient</h2><span class="muted">past prescriptions and visits</span></div>
+      <input id="search" class="search" type="search" placeholder="Name or mobile number" value="${esc(state.search)}" autocomplete="off" aria-label="Search patients by name or mobile number">
+      <div id="search-results"></div>
+    </div>`;
+}
+
+function renderNurseHome() {
   $('#view-home').innerHTML = `
     <div class="hero card">
       <div class="hero-text">
-        <h1>Speak the consultation.<br>Get the prescription.</h1>
-        <p>Dictate in English, Hindi or Telugu, or a mix. ClinVox structures what you say, reads it back, and saves only when you say <strong>“Confirm”</strong>.</p>
-        <ul class="hero-points">
-          <li>Works without any API key: extraction runs on this device</li>
-          <li>Flags missing doses and durations, unusual strengths and sound-alike drugs before saving</li>
-          <li>Printable prescription, copy as text, and FHIR R4 export</li>
-        </ul>
+        <h1>Nurse desk</h1>
+        <p>Say the patient's name, age, sex, mobile number, complaints and vitals in any mix of English, Hindi and Telugu. Check it, then send it to the doctor's queue.</p>
       </div>
-      <button class="btn btn-primary btn-xl" id="btn-new" type="button"><span aria-hidden="true">🎙</span> New consultation</button>
+      <button class="btn btn-primary btn-xl" id="btn-intake" type="button"><span aria-hidden="true">🎙</span> New patient intake</button>
     </div>
-    ${opdSummary()}
+    <div class="card card-ready" id="ready-card">
+      <div class="card-head"><h2>🖨 From the doctor: ready to print</h2><span class="muted" id="ready-count"></span></div>
+      <div id="ready" class="queue"></div>
+    </div>
     <div class="card">
-      <div class="card-head"><h2>Today's visits</h2><span class="muted">${todayCount} confirmed today</span></div>
-      ${state.draft ? `<button class="visit draft" type="button" id="btn-resume"><span class="chip chip-warn">Draft · not saved</span><span class="visit-name">${esc(state.draft.patient?.name || 'Unnamed patient')}</span><span class="muted">Continue reviewing →</span></button>` : ''}
-      ${visits.length ? `<div class="visit-list">${visits.map(visitRow).join('')}</div>` : '<p class="empty">No visits yet. Start a new consultation. You can also try a sample consultation on the next screen.</p>'}
-      ${visits.length ? '<div class="card-foot"><button class="btn btn-ghost btn-sm" id="btn-clear" type="button">Clear all visits on this device</button></div>' : ''}
-    </div>`;
-  $('#btn-new').onclick = startNew;
-  $('#btn-csv')?.addEventListener('click', () => {
-    download(`clinvox-opd-visits-${new Date().toISOString().slice(0, 10)}.csv`, visitsToCsv(state.visits), 'text/csv;charset=utf-8');
-    toast('CSV of confirmed visits downloaded.', 'ok');
-  });
+      <div class="card-head"><h2>Today's queue</h2><span class="muted" id="queue-summary"></span></div>
+      ${draftRow()}
+      <div id="queue" class="queue"></div>
+    </div>
+    ${searchCard()}`;
+  $('#btn-intake').onclick = startIntake;
+  bindHomeCommon();
+}
+
+function renderDoctorHome() {
+  $('#view-home').innerHTML = `
+    <div class="hero card">
+      <div class="hero-text">
+        <h1>Doctor's desk</h1>
+        <p>Patients sent by the nurse wait here with their vitals and history. Open one, dictate the prescription, then say <strong>“save”</strong>: it goes back to the nurse for printing.</p>
+      </div>
+      <div class="hero-actions">
+        <button class="btn btn-primary btn-xl" id="btn-callnext" type="button">▶ Call next patient</button>
+        <button class="btn btn-ghost" id="btn-walkin" type="button">🎙 Walk-in (no intake)</button>
+      </div>
+    </div>
+    <div class="card">
+      <div class="card-head"><h2>Waiting for you</h2><span class="muted" id="queue-summary"></span></div>
+      ${draftRow()}
+      <div id="queue" class="queue"></div>
+    </div>
+    <div class="card">
+      <div class="card-head"><h2>Today's prescriptions</h2><span class="muted" id="rx-count"></span></div>
+      <div id="rx-list"></div>
+    </div>
+    <div id="opd-summary"></div>
+    ${searchCard()}`;
+  $('#btn-walkin').onclick = startNew;
+  $('#btn-callnext').onclick = () => { const next = queueInfo().waiting[0]; if (next) startConsult(next); };
+  bindHomeCommon();
+}
+
+function bindHomeCommon() {
   $('#btn-resume')?.addEventListener('click', () => show('review'));
-  const clear = $('#btn-clear');
-  if (clear) {
-    clear.onclick = () => {
-      if (clear.dataset.armed) {
-        state.visits = [];
-        saveVisits(state.visits);
-        toast('All visits cleared from this device.', 'ok');
-        renderHome();
-      } else {
-        clear.dataset.armed = '1';
-        clear.textContent = `Click again to delete ${state.visits.length} visit(s)`;
-      }
-    };
+  $('#view-home').onclick = (e) => {
+    if (e.target.closest('#btn-csv')) {
+      download(`clinvox-opd-visits-${localDate()}.csv`, visitsToCsv(state.visits), 'text/csv;charset=utf-8');
+      toast('CSV of confirmed visits downloaded.', 'ok');
+      return;
+    }
+    const start = e.target.closest('[data-start]');
+    if (start) { const a = state.appointments.find((x) => x.id === start.dataset.start); if (a) startConsult(a); return; }
+    const open = e.target.closest('[data-open-visit], [data-visit]');
+    if (open) { state.rxId = open.dataset.openVisit || open.dataset.visit; show('rx'); return; }
+    const pr = e.target.closest('[data-print]');
+    if (pr) { printFromDesk(pr.dataset.print); return; }
+    const ho = e.target.closest('[data-handover]');
+    if (ho) { markHandedOver(ho.dataset.handover); return; }
+    const pick = e.target.closest('[data-pick]');
+    if (pick) { state.searchPick = JSON.parse(pick.dataset.pick); renderSearch(); }
+  };
+  const search = $('#search');
+  search.oninput = () => { state.search = search.value; state.searchPick = null; renderSearch(); };
+  renderSearch();
+}
+
+// Re-draw only the live parts of the desk (queue, today's list), so typing in the search box is never interrupted.
+function updateDesk() {
+  if (state.view !== 'home' || !state.role) return;
+  const info = queueInfo();
+  const q = $('#queue');
+  if (!q) return;
+  const forDoctor = state.role === 'doctor';
+  const rows = forDoctor ? info.today.filter((a) => a.status === 'waiting' || a.status === 'with-doctor') : info.today;
+  const readyBox = $('#ready');
+  if (readyBox) {
+    const ready = state.appointments.filter(isReady).sort((a, b) => (a.doneAt || 0) - (b.doneAt || 0));
+    readyBox.innerHTML = ready.length
+      ? ready.map((a) => readyRow(a)).join('')
+      : '<p class="empty">Nothing to print. Prescriptions saved by the doctor appear here.</p>';
+    $('#ready-count').textContent = `${ready.length} waiting for print`;
+    $('#ready-card').classList.toggle('has-items', ready.length > 0);
   }
-  $$('[data-visit]').forEach((b) => { b.onclick = () => { state.rxId = b.dataset.visit; show('rx'); }; });
+  q.innerHTML = rows.length
+    ? rows.map((a) => queueRow(a, info, forDoctor)).join('')
+    : `<p class="empty">${forDoctor ? 'Nobody is waiting. Patients sent by the nurse appear here automatically.' : 'No patients yet today. Tap “New patient intake”.'}</p>`;
+  $('#queue-summary').textContent = `${info.waiting.length} waiting${info.busy ? ' · 1 with doctor' : ''} · ~${Math.round(info.avg)} min per patient${storeMode() === 'local' ? ' · this device only' : ''}`;
+  const next = $('#btn-callnext');
+  if (next) {
+    next.disabled = !info.waiting.length;
+    next.textContent = info.waiting.length ? `▶ Call next patient (Token ${info.waiting[0].token}, ${info.waiting[0].patient?.name || ''})` : '▶ No one waiting';
+  }
+  const list = $('#rx-list');
+  if (list) {
+    const todays = state.visits.filter((v) => sameDay(v.confirmedAt)).sort((a, b) => b.confirmedAt - a.confirmedAt);
+    list.innerHTML = todays.length
+      ? `<div class="visit-list">${todays.map(visitRow).join('')}</div><div class="card-foot"><button class="btn btn-ghost btn-sm" id="btn-clear" type="button">Clear all records</button></div>`
+      : '<p class="empty">No prescriptions saved today yet.</p>';
+    $('#rx-count').textContent = `${todays.length} today`;
+    bindClearAll();
+  }
+  const opd = $('#opd-summary');
+  if (opd) opd.innerHTML = opdSummary();
+}
+
+function updateWaitTimes() {
+  $$('[data-wait]').forEach((el) => { el.textContent = `Waiting ${minutesSince(Number(el.dataset.wait))} min`; });
+}
+
+function bindClearAll() {
+  const clear = $('#btn-clear');
+  if (!clear) return;
+  clear.onclick = async () => {
+    if (!clear.dataset.armed) {
+      clear.dataset.armed = '1';
+      clear.textContent = `Click again to delete all ${state.visits.length} prescription(s) and the queue`;
+      setTimeout(() => { if (clear.isConnected) { delete clear.dataset.armed; clear.textContent = 'Clear all records'; } }, 5000);
+      return;
+    }
+    try {
+      await clearAll();
+      toast('All records cleared.', 'ok');
+      await refreshClinic();
+      updateDesk();
+    } catch (err) { toast(`Could not clear: ${err.message}`, 'error'); }
+  };
+}
+
+// ---------- patient search and history ----------
+function renderSearch() {
+  const box = $('#search-results');
+  if (!box) return;
+  if (state.searchPick) {
+    box.innerHTML = `<div class="hist-picked"><strong>${esc(state.searchPick.name)}</strong> <span class="muted">${esc(whoLine(state.searchPick))}</span></div>${historyHTML(state.searchPick, {})}`;
+    return;
+  }
+  const q = state.search.trim().toLowerCase();
+  if (q.length < 2) { box.innerHTML = ''; return; }
+  const digits = q.replace(/\D/g, '');
+  const seen = new Map();
+  for (const x of [...state.visits, ...state.appointments].sort((a, b) => (b.confirmedAt || b.createdAt) - (a.confirmedAt || a.createdAt))) {
+    const p = x.patient || {};
+    const hit = (p.name || '').toLowerCase().includes(q) || (digits.length >= 3 && (p.phone || '').includes(digits));
+    if (!hit) continue;
+    const key = p.phone || `${(p.name || '').toLowerCase()}|${p.age ?? ''}`;
+    if (!seen.has(key)) seen.set(key, { name: p.name, age: p.age, sex: p.sex, phone: p.phone || '', last: x.confirmedAt || x.createdAt });
+  }
+  const found = [...seen.values()].slice(0, 8);
+  box.innerHTML = found.length
+    ? `<div class="search-list">${found.map((p) => `<button class="visit" type="button" data-pick="${esc(JSON.stringify(p))}"><span class="visit-name">${esc(p.name)}<small>${esc(whoLine(p))}</small></span><span class="muted">last seen ${formatDate(p.last)}</span></button>`).join('')}</div>`
+    : '<p class="empty">No patient found.</p>';
+}
+
+function medLine(m) {
+  return [m.drug, formatDose(m), formatFrequency(m), formatDuration(m), m.instructions].filter((x) => x && x !== '—').join(' · ');
+}
+
+/**
+ * Past records for a patient: earlier prescriptions shown like small prescriptions; if there are none,
+ * the patient's earlier intakes (complaints, vitals); otherwise "new patient".
+ */
+function historyHTML(patient, opts) {
+  const h = patientHistory(patient, state.visits, state.appointments, opts);
+  if (h.isNew) return '<p class="hist-new">🆕 New patient: no earlier prescriptions or visits on record.</p>';
+  if (h.prescriptions.length) {
+    return `<div class="hist">${h.prescriptions.slice(0, 3).map((v) => `
+      <article class="hist-rx">
+        <header><span class="rx-mini">℞</span> <strong>${formatDate(v.confirmedAt)}</strong>${v.diagnosis ? ` · ${esc(v.diagnosis)}` : ''}
+          <button class="btn btn-ghost btn-xs" type="button" data-open-visit="${esc(v.id)}">Open</button></header>
+        ${complaintsOf(v) ? `<p><span class="rx-label">Complaints</span>${esc(complaintsOf(v))}</p>` : ''}
+        ${vitalsOf(v) ? `<p><span class="rx-label">Vitals</span>${esc(vitalsOf(v))}</p>` : ''}
+        <ul class="hist-meds">${(v.medications || []).map((m) => `<li>${esc(medLine(m))}</li>`).join('') || '<li class="muted">No medicines</li>'}</ul>
+        ${(v.advice || []).length ? `<p><span class="rx-label">Advice</span>${esc(v.advice.join('; '))}</p>` : ''}
+        ${state.role === 'doctor' && v.notes ? `<p class="hist-note"><span class="rx-label">Notes</span>${esc(v.notes)}</p>` : ''}
+      </article>`).join('')}
+      ${h.prescriptions.length > 3 ? `<p class="muted small">${h.prescriptions.length - 3} older prescription(s) not shown.</p>` : ''}</div>`;
+  }
+  return `<div class="hist"><p class="muted small">No prescription saved yet for this patient. Earlier visits:</p>${h.intakes.slice(0, 3).map((a) => `
+    <article class="hist-intake">
+      <header><strong>${formatDate(a.createdAt)} ${timeOf(a.createdAt)}</strong> · Token ${a.token} · ${esc(a.status)}</header>
+      ${complaintsOf(a) ? `<p><span class="rx-label">Complaints</span>${esc(complaintsOf(a))}</p>` : ''}
+      ${vitalsOf(a) ? `<p><span class="rx-label">Vitals</span>${esc(vitalsOf(a))}</p>` : ''}
+      ${a.notes ? `<p><span class="rx-label">Notes</span>${esc(a.notes)}</p>` : ''}
+    </article>`).join('')}</div>`;
+}
+
+// ---------- starting work ----------
+function startIntake() {
+  state.flow = 'intake';
+  state.transcript = '';
+  state.draft = null;
+  state.appendMode = false;
+  show('capture');
+}
+
+// The doctor opens a patient from the queue: the nurse's intake is already filled in.
+async function startConsult(appt) {
+  if (state.draft?.appointmentId === appt.id) { show('review'); return; }
+  const d = emptyRecord();
+  d.patient = { ...d.patient, ...appt.patient };
+  d.complaints = JSON.parse(JSON.stringify(appt.complaints || []));
+  d.findings = [...(appt.findings || [])];
+  d.notes = appt.notes ? `Nurse: ${appt.notes}` : '';
+  state.draft = {
+    ...d, id: newId(), kind: 'consult', appointmentId: appt.id, token: appt.token,
+    transcript: '', language: appt.language || state.language, source: 'rules', createdAt: Date.now(), status: 'draft',
+  };
+  state.flow = 'consult';
+  state.appendMode = false;
+  show('review');
+  updateAppointment(appt.id, { status: 'with-doctor' }).then(() => refreshClinic()).catch(() => {});
 }
 
 function startNew() {
+  state.flow = 'consult';
   state.transcript = '';
   state.draft = null;
+  state.appendMode = false;
   show('capture');
 }
 
 // ---------- capture ----------
 function renderCapture() {
-  const sr = recognitionSupported();
+  const sr = micAvailable();
+  const adding = Boolean(state.appendMode && state.draft);
+  const intake = (adding ? state.draft.kind : state.flow) === 'intake';
+  const samples = intake ? INTAKE_SAMPLES : SAMPLES;
+  const addingText = intake
+    ? 'Say or type only what is new (a complaint, a vital, a note) and it will be merged in.'
+    : state.draft?.appointmentId && !state.draft.medications.length
+      ? 'Dictate the prescription: diagnosis, each medicine with dose, how often and for how long, advice and review. The nurse\'s intake is kept.'
+      : 'Say or type only what is new (another medicine, a complaint, advice, a change) and it will be merged in. Nothing already there is removed.';
   $('#view-capture').innerHTML = `
+    ${adding ? `<div class="banner banner-info">➕ <strong>${esc(state.draft.patient?.name || 'This patient')}</strong>: ${addingText}</div>` : ''}
+    ${!adding && intake ? '<div class="banner banner-info">👩‍⚕️ <strong>Patient intake.</strong> Say the name, age, sex, mobile number, complaints with how long, and vitals (BP, temperature, pulse, sugar, SpO2, weight).</div>' : ''}
     <div class="capture-grid">
       <div class="card mic-card">
         <label class="field-inline" for="lang">Language
@@ -179,27 +549,42 @@ function renderCapture() {
         </label>
         <button id="btn-mic" class="mic" type="button" aria-pressed="false" aria-label="Start dictation" ${sr ? '' : 'disabled'}>${MIC_ICON}</button>
         <p id="mic-status" class="mic-status">${sr ? 'Tap the mic, or hold <kbd>Space</kbd>, and speak the consultation.' : 'The live mic needs Chrome or Edge. You can still dictate into the box with Wispr Flow, or type.'}</p>
-        <p id="interim" class="interim" aria-live="polite"></p>
+        <button id="btn-ondevice" class="btn btn-ghost btn-sm" type="button" hidden>⬇ Download on-device speech for this language</button>
+        <p id="interim" class="interim"></p>
       </div>
       <div class="card">
-        <label for="transcript" class="label">Consultation <span class="muted">(or dictate here with Wispr Flow, or type)</span></label>
-        <textarea id="transcript" rows="7" spellcheck="false" placeholder="e.g. Patient Rajesh, 42, fever and dry cough for three days; prescribe Azithromycin 500 mg once daily for five days, Paracetamol 650 mg SOS, review in four days.">${esc(state.transcript)}</textarea>
-        <div class="samples"><span class="muted">Try a sample:</span>${SAMPLES.map((s, i) => `<button class="chip chip-btn" type="button" data-sample="${i}">${esc(s.label)}</button>`).join('')}</div>
+        <label for="transcript" class="label">${intake ? 'Patient intake' : 'Consultation'} <span class="muted">(or dictate here with Wispr Flow, or type)</span></label>
+        <textarea id="transcript" rows="7" spellcheck="false" placeholder="${intake
+          ? 'e.g. Patient Ravi Kumar, 35, male, mobile 98765 43210, fever for two days, BP 130/80, temperature 101, pulse 92, weight 68 kg.'
+          : 'e.g. Patient Rajesh, 42, fever and dry cough for three days; prescribe Azithromycin 500 mg once daily for five days, Paracetamol 650 mg SOS, review in four days.'}">${esc(state.transcript)}</textarea>
+        <div class="samples" ${adding ? 'hidden' : ''}><span class="muted">Try a sample:</span>${samples.map((s, i) => `<button class="chip chip-btn" type="button" data-sample="${i}">${esc(s.label)}</button>`).join('')}</div>
         <div class="actions">
-          <button class="btn btn-ghost" id="btn-cancel" type="button">Cancel</button>
-          <button class="btn btn-primary" id="btn-extract" type="button">Structure it →</button>
+          <button class="btn btn-ghost" id="btn-cancel" type="button">${adding ? '← Back to review' : 'Cancel'}</button>
+          <button class="btn btn-primary" id="btn-extract" type="button">${adding ? 'Add to record →' : 'Structure it →'}</button>
         </div>
-        <p class="hint muted">Tip: say the patient's name and age, then the complaints, then each medicine with its dose, how often and for how long, then when to review.</p>
+        <p class="hint muted">${intake
+          ? 'Tip: name, age, sex, mobile number, then complaints and how long, then BP, temperature, pulse, sugar, SpO2 and weight.'
+          : 'Tip: say the patient\'s name and age, then the complaints, then each medicine with its dose, how often and for how long, then when to review.'}</p>
       </div>
     </div>`;
-  $('#lang').onchange = (e) => { state.language = e.target.value; };
-  $('#btn-mic').onclick = () => (state.listening ? stopListening() : startListening());
+  $('#lang').onchange = (e) => { state.language = e.target.value; refreshSpeechStatus(); };
+  $('#btn-mic').onclick = () => (state.listener ? stopListening() : startListening());
+  $('#btn-ondevice').onclick = async (e) => {
+    e.target.disabled = true;
+    e.target.textContent = 'Downloading… (keep this tab open)';
+    const ok = await installOnDevice(state.language);
+    toast(ok ? 'On-device speech is ready: audio now stays on this device.' : 'Could not download on-device speech. You can still type or use Wispr Flow.', ok ? 'ok' : 'warn');
+    await refreshSpeechStatus();
+  };
   $('#transcript').oninput = (e) => { state.transcript = e.target.value; };
-  $('#btn-cancel').onclick = () => show('home');
+  $('#btn-cancel').onclick = () => {
+    state.transcript = '';
+    if (adding) { state.appendMode = false; show('review'); } else show('home');
+  };
   $('#btn-extract').onclick = runExtraction;
   $$('[data-sample]').forEach((b) => {
     b.onclick = () => {
-      const s = SAMPLES[Number(b.dataset.sample)];
+      const s = samples[Number(b.dataset.sample)];
       state.transcript = s.text;
       state.language = s.lang;
       $('#transcript').value = s.text;
@@ -212,24 +597,34 @@ function renderCapture() {
 function updateMicUI() {
   const btn = $('#btn-mic');
   if (!btn) return;
+  const mode = speechMode();
+  btn.disabled = mode === 'off';
+  const dl = $('#btn-ondevice');
+  if (dl) dl.hidden = !['downloadable', 'downloading'].includes(state.speech.status);
   btn.classList.toggle('is-on', state.listening);
   btn.setAttribute('aria-pressed', String(state.listening));
   btn.setAttribute('aria-label', state.listening ? 'Stop dictation' : 'Start dictation');
   const status = $('#mic-status');
-  if (status && recognitionSupported()) {
-    status.innerHTML = state.listening
-      ? '<strong>Listening…</strong> Tap again (or release <kbd>Space</kbd>) when you are done.'
-      : 'Tap the mic, or hold <kbd>Space</kbd>, and speak the consultation.';
+  if (status) {
+    const where = mode === 'local' ? ' <span class="chip chip-ok">on-device</span>' : mode === 'cloud' ? ' <span class="chip chip-warn">browser cloud speech</span>' : '';
+    status.innerHTML = mode === 'off'
+      ? (recognitionSupported()
+        ? 'On-device speech is not available for this language here, and cloud speech is off in Settings. Type, or dictate into the box with Wispr Flow.'
+        : 'The live mic needs Chrome or Edge. You can still dictate into the box with Wispr Flow, or type.')
+      : state.listening
+        ? `<strong>Listening…</strong>${where} Tap again (or release <kbd>Space</kbd>) when you are done.`
+        : `Tap the mic, or hold <kbd>Space</kbd>, and speak the consultation.${where}`;
   }
 }
 
 function startListening() {
-  if (state.listening || !recognitionSupported()) return;
+  if (state.listener || !micAvailable()) return;
   stopSpeaking();
   state.stopRequested = false;
   state.listener = new Listener({
     lang: state.language,
     continuous: true,
+    processLocally: speechMode() === 'local',
     onStart: () => { state.listening = true; updateMicUI(); },
     onInterim: (t) => { const el = $('#interim'); if (el) el.textContent = t; },
     onFinal: (t) => {
@@ -243,33 +638,37 @@ function startListening() {
     onEnd: () => {
       const manual = state.stopRequested;
       state.listening = false;
+      state.listener = null;
       state.stopRequested = false;
       updateMicUI();
       if (manual && state.view === 'capture' && state.transcript.trim()) runExtraction();
     },
     onError: (code) => toast(speechErrorMessage(code), 'warn'),
   });
-  if (!state.listener.start()) toast('Could not start the microphone.', 'warn');
+  if (!state.listener.start()) { state.listener = null; toast('Could not start the microphone.', 'warn'); }
 }
 
+// Works even if the mic has not reported "started" yet (a quick Space tap), so it never stays on.
 function stopListening(silent = false) {
-  if (!state.listening) return;
+  if (!state.listener) return;
   state.stopRequested = !silent;
-  state.listener?.stop();
+  state.listener.stop();
 }
 
-async function extract(text) {
-  const local = parseTranscript(text);
+async function extract(text, opts = {}) {
+  const local = parseTranscript(text, opts);
   if (!state.config.llmEnabled) return { record: local, source: 'rules' };
   try {
     const res = await fetch('/api/extract', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ transcript: text, today: new Date().toISOString().slice(0, 10) }),
+      body: JSON.stringify({ transcript: text, today: localDate() }),
+      signal: AbortSignal.timeout ? AbortSignal.timeout(30000) : undefined,
     });
     if (res.ok) {
-      const data = await res.json();
-      return { record: applyUnitAssumptions(sanitizeRecord(data.record)), source: 'ai' };
+      const data = await res.json().catch(() => null);
+      if (data?.record && typeof data.record === 'object') return { record: sanitizeRecord(data.record), source: 'ai' };
+      return { record: local, source: 'rules', note: 'AI returned no record: used the on-device parser.' };
     }
     const err = await res.json().catch(() => ({}));
     const note = err.error === 'key_not_set' ? 'AI key not set: used the on-device parser.' : 'AI extraction unavailable: used the on-device parser.';
@@ -280,14 +679,32 @@ async function extract(text) {
 }
 
 async function runExtraction() {
+  if (state.extracting) return;
   const ta = $('#transcript');
   const text = (ta ? ta.value : state.transcript).trim();
   if (!text) { toast('Say or type the consultation first.', 'warn'); return; }
   state.transcript = text;
   const btn = $('#btn-extract');
   if (btn) { btn.disabled = true; btn.textContent = 'Structuring…'; }
-  const { record, source, note } = await extract(text);
-  state.draft = { ...record, id: newId(), transcript: text, language: state.language, source, createdAt: Date.now(), status: 'draft' };
+  state.extracting = true;
+  const { record, source, note } = await extract(text, { expectName: !(state.appendMode && state.draft?.patient?.name) }).finally(() => { state.extracting = false; });
+  if (state.view !== 'capture') return; // the doctor moved on while this was running
+  if (state.appendMode && state.draft) {
+    const prev = state.draft;
+    const extra = prev.kind === 'intake' ? { ...record, medications: [], diagnosis: '', advice: [], followUpDays: null } : record;
+    state.draft = { ...prev, ...mergeRecords(prev, extra), transcript: prev.transcript ? `${prev.transcript}\n+ ${text}` : text };
+    state.appendMode = false;
+    state.transcript = '';
+    if (note) toast(note, 'info');
+    show('review');
+    toast('Added to the record. Check the highlighted fields.', 'ok');
+    if (state.settings.autoReadBack && synthesisSupported()) readBack();
+    return;
+  }
+  const kind = state.flow === 'intake' ? 'intake' : 'consult';
+  // The nurse records the patient and vitals; medicines are the doctor's to prescribe.
+  const extracted = kind === 'intake' ? { ...record, medications: [], diagnosis: '', advice: [], followUpDays: null } : record;
+  state.draft = { ...extracted, id: newId(), kind, transcript: text, language: state.language, source, createdAt: Date.now(), status: 'draft' };
   if (note) toast(note, 'info');
   show('review');
   if (state.settings.autoReadBack && synthesisSupported()) readBack();
@@ -323,9 +740,9 @@ function medRow(m, i) {
         <label class="f">Medicine<input class="w-drug" data-path="medications.${i}.drug" value="${esc(m.drug)}" placeholder="Medicine name">${spoken}</label>
         <div class="f"><span>Strength</span><div class="inline nowrap">
           <input class="w-num" type="number" step="any" min="0" data-path="medications.${i}.strength" value="${m.strength ?? ''}" aria-label="Strength of medicine ${i + 1}">
-          <select data-path="medications.${i}.unit" aria-label="Unit">${units.map((u) => `<option value="${esc(u)}" ${u === m.unit ? 'selected' : ''}>${u || 'unit'}</option>`).join('')}</select>
+          <select data-path="medications.${i}.unit" aria-label="Unit">${units.map((u) => `<option value="${esc(u)}" ${u === m.unit ? 'selected' : ''}>${esc(u) || 'unit'}</option>`).join('')}</select>
         </div></div>
-        <label class="f">How often<select data-path="medications.${i}.frequency">${freqs.map((f) => `<option value="${esc(f)}" ${f === m.frequency ? 'selected' : ''}>${f || 'choose…'}</option>`).join('')}</select></label>
+        <label class="f">How often<select data-path="medications.${i}.frequency">${freqs.map((f) => `<option value="${esc(f)}" ${f === m.frequency ? 'selected' : ''}>${esc(f) || 'choose…'}</option>`).join('')}</select></label>
         <div class="f"><span>Duration</span><div class="inline">
           <input class="w-num" type="number" min="0" data-path="medications.${i}.durationDays" value="${m.durationDays ?? ''}" aria-label="Duration of medicine ${i + 1} in days" ${m.ongoing ? 'disabled' : ''}><span class="muted">days</span>
           <label class="tick"><input type="checkbox" data-path="medications.${i}.ongoing" ${m.ongoing ? 'checked' : ''}> continue</label>
@@ -340,38 +757,63 @@ function medRow(m, i) {
 function renderReview() {
   const d = state.draft;
   if (!d) { show('home'); return; }
-  const sr = recognitionSupported();
+  d.notes = d.notes || '';
+  d.patient.phone = d.patient.phone || '';
+  persistDraft();
+  const sr = micAvailable();
+  const intake = d.kind === 'intake';
+  const consultFromQueue = Boolean(d.appointmentId);
+  const needsDictation = !intake && !d.medications.length && !d.transcript;
+  const head = intake
+    ? '<h1>Check the intake</h1><p class="muted">Correct anything, then send it to the doctor. Nothing is sent until you say “Send” or tap the button.</p>'
+    : d.editingId
+      ? '<h1>Edit saved prescription</h1><p class="muted">Change or add anything, then confirm to update it. Discard keeps the saved version.</p>'
+      : consultFromQueue
+        ? `<h1>Consultation · Token ${esc(d.token ?? '')}</h1><p class="muted">The nurse's intake and the patient's history are below. Dictate the prescription, then say “save”: the nurse prints it.</p>`
+        : '<h1>Review before saving</h1><p class="muted">Check anything highlighted. Nothing is saved until you confirm.</p>';
+  const h = patientHistory(d.patient, state.visits, state.appointments, { excludeAppointmentId: d.appointmentId, excludeVisitId: d.editingId, current: d });
+  const suggestions = !intake && h.suggestions.length ? `
+    <div class="suggest">
+      <span class="muted small">From the last prescription (${formatDate(h.prescriptions[0].confirmedAt)}):</span>
+      ${h.suggestions.map((m, i) => `<button type="button" class="chip chip-btn" data-suggest="${i}">➕ ${esc(medLine(m))}</button>`).join('')}
+      ${h.suggestions.length > 1 ? '<button type="button" class="chip chip-btn chip-strong" data-suggest="all">➕ Same as last time</button>' : ''}
+    </div>` : '';
+  const commands = intake
+    ? ['“Send” (to the doctor)', '“Read back”', '“Note: allergic to penicillin”', '“Discard”']
+    : ['“Save” · “Send to nurse”', '“Same as last time”', '“Amoxicillin for 5 days”', '“Change Paracetamol to 500 mg”', '“Add Cetirizine 10 mg at night for 5 days”', '“Remove Cetirizine”', '“Note: recheck BP next visit”', '“Review in 1 week”', '“Read back” · “Discard”'];
   $('#view-review').innerHTML = `
     <div class="review-head">
-      <div><h1>Review before saving</h1><p class="muted">Check anything highlighted. Nothing is saved until you confirm.</p></div>
+      <div>${head}</div>
       <span class="badge ${d.source === 'ai' ? 'badge-ai' : 'badge-local'}">${d.source === 'ai' ? '🧠 Extracted by AI model' : '🧠 Extracted on this device'}</span>
     </div>
     <div class="review-grid">
-      <aside class="card transcript-card">
-        <h2>What you said</h2>
-        <blockquote class="said">${esc(d.transcript)}</blockquote>
-        <button class="btn btn-ghost btn-sm" id="btn-back" type="button">← Edit transcript</button>
-        <div class="voice-help">
-          <h3>Voice commands</h3>
-          <ul>
-            <li>“Confirm”</li>
-            <li>“Amoxicillin for 5 days”</li>
-            <li>“Change Paracetamol to 500 mg”</li>
-            <li>“Add Cetirizine 10 mg at night for 5 days”</li>
-            <li>“Remove Cetirizine”</li>
-            <li>“Review in 1 week”</li>
-            <li>“Read back” · “Discard”</li>
-          </ul>
+      <aside class="side">
+        <div class="card transcript-card">
+          <h2>${intake ? 'What was said' : 'Dictation'}</h2>
+          ${d.transcript ? `<blockquote class="said">${esc(d.transcript)}</blockquote>` : '<p class="muted">Nothing dictated yet.</p>'}
+          <div class="said-actions">
+            <button class="btn ${needsDictation ? 'btn-primary btn-lg' : 'btn-primary btn-sm'}" id="btn-addmore" type="button">${needsDictation ? '🎙 Dictate prescription' : '➕ Add more (speak or type)'}</button>
+            ${d.transcript ? '<button class="btn btn-ghost btn-sm" id="btn-back" type="button">← Edit transcript</button>' : ''}
+          </div>
+          <div class="voice-help">
+            <h3>Voice commands</h3>
+            <ul>${commands.map((c) => `<li>${c}</li>`).join('')}</ul>
+          </div>
+        </div>
+        <div class="card history-card">
+          <h2>Patient history</h2>
+          ${historyHTML(d.patient, { excludeAppointmentId: d.appointmentId, excludeVisitId: d.editingId })}
         </div>
       </aside>
       <form class="card record" id="record-form" autocomplete="off" novalidate>
-        <div id="issues" class="issues" aria-live="polite"></div>
+        <div id="issues" class="issues"></div>
         <fieldset>
           <legend>Patient</legend>
           <div class="row">
             <label class="f f-grow">Name<input data-path="patient.name" value="${esc(d.patient.name)}" placeholder="Patient name"></label>
             <label class="f f-age">Age<input data-path="patient.age" type="number" min="0" max="120" value="${d.patient.age ?? ''}"></label>
-            <label class="f f-sex">Sex<select data-path="patient.sex">${['', 'Male', 'Female', 'Other'].map((s) => `<option value="${s}" ${s === d.patient.sex ? 'selected' : ''}>${s || '—'}</option>`).join('')}</select></label>
+            <label class="f f-sex">Sex<select data-path="patient.sex">${['', 'Male', 'Female', 'Other'].map((x) => `<option value="${x}" ${x === d.patient.sex ? 'selected' : ''}>${x || '—'}</option>`).join('')}</select></label>
+            <label class="f f-phone">Mobile<input data-path="patient.phone" type="tel" inputmode="numeric" value="${esc(d.patient.phone)}" placeholder="10 digits"></label>
           </div>
         </fieldset>
         <fieldset>
@@ -380,15 +822,17 @@ function renderReview() {
           <button type="button" class="btn btn-ghost btn-sm" data-add="complaint">+ Add complaint</button>
         </fieldset>
         <fieldset>
-          <legend>Findings and diagnosis</legend>
+          <legend>${intake ? 'Vitals' : 'Vitals, findings and diagnosis'}</legend>
           <div class="row">
-            <label class="f f-grow">Findings<input data-path="findingsText" value="${esc(d.findings.join(', '))}" placeholder="e.g. BP 130/80 mmHg, Temperature 101°F"></label>
-            <label class="f f-grow">Diagnosis<input data-path="diagnosis" value="${esc(d.diagnosis)}" placeholder="Optional"></label>
+            <label class="f f-grow">${intake ? 'Vitals' : 'Vitals and findings'}<input data-path="findingsText" value="${esc(d.findings.join(', '))}" placeholder="e.g. BP 130/80 mmHg, Temperature 101°F, Pulse 92/min, Weight 68 kg"></label>
+            ${intake ? '' : `<label class="f f-grow">Diagnosis<input data-path="diagnosis" value="${esc(d.diagnosis)}" placeholder="Optional"></label>`}
           </div>
         </fieldset>
+        ${intake ? '' : `
         <fieldset>
           <legend>Medicines</legend>
-          <div class="meds">${d.medications.map(medRow).join('') || '<p class="empty">No medicines yet. Add one, or say “Add Paracetamol 650 mg SOS”.</p>'}</div>
+          ${suggestions}
+          <div class="meds">${d.medications.map(medRow).join('') || '<p class="empty">No medicines yet. Dictate them, add one, or say “Add Paracetamol 650 mg SOS”.</p>'}</div>
           <button type="button" class="btn btn-ghost btn-sm" data-add="med">+ Add medicine</button>
         </fieldset>
         <fieldset>
@@ -397,6 +841,10 @@ function renderReview() {
             <label class="f f-grow">Advice<textarea data-path="adviceText" rows="2" placeholder="One item per line">${esc(d.advice.join('\n'))}</textarea></label>
             <label class="f f-follow">Review in (days)<input data-path="followUpDays" type="number" min="0" value="${d.followUpDays ?? ''}"><small id="followup-date" class="muted">${followUpLabel(d)}</small></label>
           </div>
+        </fieldset>`}
+        <fieldset>
+          <legend>${intake ? 'Nurse notes' : 'Notes'} <span class="muted small">(${intake ? 'shown to the doctor' : 'for the clinic record, not printed'})</span></legend>
+          <textarea data-path="notes" rows="2" placeholder="${intake ? 'e.g. Allergic to penicillin. Came with a relative.' : 'e.g. Recheck BP next visit. Counselled on diet.'}">${esc(d.notes)}</textarea>
         </fieldset>
       </form>
     </div>
@@ -405,12 +853,41 @@ function renderReview() {
       <button class="btn" id="btn-readback" type="button" ${synthesisSupported() ? '' : 'disabled'}>🔊 Read back</button>
       <button class="btn" id="btn-voicecmd" type="button" ${sr ? '' : 'disabled title="Needs Chrome or Edge"'}>🎙 Voice command</button>
       <button class="btn btn-danger-ghost" id="btn-discard" type="button">Discard</button>
-      <button class="btn btn-success" id="btn-confirm" type="button">✓ Confirm &amp; save</button>
+      ${intake
+        ? '<button class="btn btn-success" id="btn-confirm" type="button">📨 Send to doctor</button>'
+        : `<button class="btn btn-success" id="btn-confirm" type="button">${d.editingId ? '✓ Save changes' : '✓ Save &amp; send to nurse'}</button>`}
     </div>`;
   bindReview();
   updateIssues();
   updateCommandButton();
+  $$('[data-suggest]').forEach((b) => {
+    b.onclick = () => addSuggestions(b.dataset.suggest === 'all' ? h.suggestions : [h.suggestions[Number(b.dataset.suggest)]]);
+  });
+  $('.history-card')?.addEventListener('click', (e) => {
+    const open = e.target.closest('[data-open-visit]');
+    if (open) { state.rxId = open.dataset.openVisit; show('rx'); }
+  });
 }
+
+function addSuggestions(meds) {
+  const d = state.draft;
+  if (!d || !meds.length) return '';
+  for (const m of meds) d.medications.push({ ...JSON.parse(JSON.stringify(m)), spoken: '', unitAssumed: false });
+  renderReview();
+  return `Added ${meds.map((m) => m.drug).join(' and ')} from the last prescription`;
+}
+
+// The nurse's intake needs only a name; everything else is a gentle warning.
+function validateIntake(d) {
+  const blocking = [];
+  const warnings = [];
+  if (!String(d.patient?.name || '').trim()) blocking.push({ field: 'patient.name', message: 'Patient name is missing', ask: 'What is the patient name?' });
+  if (d.patient?.age == null || d.patient.age === '') warnings.push({ field: 'patient.age', message: 'Age not given' });
+  if (d.patient?.phone && !normalizePhone(d.patient.phone)) warnings.push({ field: 'patient.phone', message: 'Mobile number should be 10 digits' });
+  if (!(d.findings || []).length) warnings.push({ field: 'findings', message: 'No vitals recorded' });
+  return { ok: !blocking.length, blocking, warnings };
+}
+const validateDraft = (d) => (d.kind === 'intake' ? validateIntake(d) : validateRecord(d));
 
 function setPath(obj, path, value) {
   const keys = path.split('.');
@@ -433,6 +910,7 @@ function onFieldInput(e) {
   else if (path === 'adviceText') d.advice = value.split('\n').map((s) => s.trim()).filter(Boolean);
   else setPath(d, path, value);
   clearUnclear(path === 'findingsText' ? 'findings' : path === 'adviceText' ? 'advice' : path);
+  persistDraft();
 
   const m = path.match(/^medications\.(\d+)\.(\w+)$/);
   if (m) {
@@ -473,15 +951,20 @@ function bindReview() {
     const rc = e.target.closest('[data-remove-complaint]');
     if (rc) { removeItem('complaints', Number(rc.dataset.removeComplaint)); renderReview(); }
   });
-  $('#btn-back').onclick = () => { state.transcript = state.draft.transcript; show('capture'); };
+  const back = $('#btn-back');
+  if (back) back.onclick = () => { state.appendMode = false; state.flow = state.draft.kind === 'intake' ? 'intake' : 'consult'; state.transcript = state.draft.transcript; show('capture'); };
+  $('#btn-addmore').onclick = () => { stopSpeaking(); state.appendMode = true; state.transcript = ''; show('capture'); };
   $('#btn-readback').onclick = readBack;
   $('#btn-voicecmd').onclick = () => (state.command.active ? stopCommandListening() : listenForCommand());
-  $('#btn-discard').onclick = discardDraft;
+  $('#btn-discard').onclick = () => requestDiscard(false);
   $('#btn-confirm').onclick = () => confirmDraft(false);
+  const printBtn = $('#btn-confirm-print');
+  if (printBtn) printBtn.onclick = () => confirmDraft(false, { print: true });
 }
 
 function fieldToPath(field) {
-  if (field === 'patient.name' || field === 'patient.age') return field;
+  if (field === 'patient.name' || field === 'patient.age' || field === 'patient.phone') return field;
+  if (field === 'findings') return 'findingsText';
   const m = field.match(/^med\.(\d+)\.(\w+)$/);
   if (!m) return null;
   const key = { drug: 'drug', strength: 'strength', unit: 'unit', frequency: 'frequency', duration: 'durationDays' }[m[2]];
@@ -513,7 +996,7 @@ function unclearLabel(d, path) {
 function updateIssues() {
   const d = state.draft;
   if (!d) return null;
-  const v = validateRecord(d);
+  const v = validateDraft(d);
   $$('#record-form [data-path]').forEach((el) => el.classList.remove('is-missing', 'is-warn'));
   const mark = (field, cls) => {
     const path = fieldToPath(field);
@@ -531,18 +1014,18 @@ function updateIssues() {
   v.blocking.forEach((b) => mark(b.field, 'is-missing'));
   const box = $('#issues');
   if (box) {
-    const ok = v.ok
-      ? `<div class="issue issue-ok">✔ Ready to save. ${v.warnings.length ? 'Check the warnings below, then say “Confirm”.' : 'Say “Confirm” or tap Confirm &amp; save.'}</div>`
-      : '';
+    const ok = !v.ok ? '' : d.kind === 'intake'
+      ? `<div class="issue issue-ok">✔ Ready to send. ${v.warnings.length ? 'Check the warnings below, then say “Send”.' : 'Say “Send” or tap Send to doctor.'}</div>`
+      : `<div class="issue issue-ok">✔ Ready to save. ${v.warnings.length ? 'Check the warnings below, then say “Save”.' : 'Say “Save” to send it to the nurse for printing.'}</div>`;
     box.innerHTML = ok
       + v.blocking.map((b) => `<div class="issue issue-block">✖ ${esc(b.message)}</div>`).join('')
       + v.warnings.map((w) => `<div class="issue issue-warn">⚠ ${esc(w.message)}</div>`).join('')
       + (unclear.length ? `<div class="issue issue-warn">⚠ The AI model was unsure about: ${esc(unclear.map((p) => unclearLabel(d, p)).join(', '))}. Please check.</div>` : '');
   }
-  const btn = $('#btn-confirm');
-  if (btn) {
+  for (const btn of [$('#btn-confirm'), $('#btn-confirm-print')]) {
+    if (!btn) continue;
     btn.disabled = !v.ok;
-    btn.title = v.ok ? 'Save this visit' : 'Fill in the highlighted fields first';
+    btn.title = v.ok ? '' : 'Fill in the highlighted fields first';
   }
   return v;
 }
@@ -554,14 +1037,24 @@ function setCommandStatus(text) {
 
 function updateCommandButton() {
   const b = $('#btn-voicecmd');
-  if (b && recognitionSupported()) b.textContent = state.command.active ? '■ Stop listening' : '🎙 Voice command';
+  if (b && micAvailable()) b.textContent = state.command.active ? '■ Stop listening' : '🎙 Voice command';
+}
+
+function buildIntakeReadBack(d) {
+  const v = validateIntake(d);
+  const p = d.patient || {};
+  const parts = [[p.name, p.age != null && p.age !== '' ? `${p.age} years` : '', p.sex].filter(Boolean).join(', ')];
+  if (d.complaints.length) parts.push(d.complaints.map((c) => c.symptom + (c.durationDays ? ` for ${formatDays(c.durationDays)}` : '')).join(', '));
+  if (d.findings.length) parts.push(d.findings.join(', ').replace(/mmHg/g, '').replace(/°F/g, ' degrees').replace(/\/min/g, ''));
+  parts.push(v.ok ? 'Say Send to send to the doctor.' : v.blocking[0].ask);
+  return parts.filter(Boolean).join('. ');
 }
 
 function readBack() {
   const d = state.draft;
   if (!d || !synthesisSupported()) return;
   stopCommandListening();
-  const text = buildReadBack(d, validateRecord(d));
+  const text = d.kind === 'intake' ? buildIntakeReadBack(d) : buildReadBack(d, validateRecord(d));
   setCommandStatus('🔊 Reading back…');
   speak(text, {
     lang: 'en-IN',
@@ -573,20 +1066,27 @@ function readBack() {
 }
 
 function maybeListenAgain() {
-  if (state.view === 'review' && state.draft && state.settings.listenAfterReadBack && recognitionSupported()) listenForCommand();
+  if (state.view === 'review' && state.draft && state.settings.listenAfterReadBack && micAvailable()) listenForCommand();
 }
 
 function listenForCommand() {
-  if (!state.draft || state.command.active || !recognitionSupported()) return;
+  if (!state.draft || state.command.active || !micAvailable()) return;
   stopSpeaking();
   state.command.heard = '';
+  // Doctors pause mid-command ("add cetirizine … 10 mg … at night"). Keep listening until about
+  // 2 seconds of silence after the last word, instead of stopping at the first pause.
+  let silence;
+  const stopAfter = (ms) => { clearTimeout(silence); silence = setTimeout(() => listener.stop(), ms); };
   const listener = new Listener({
-    lang: 'en-IN',
-    continuous: false,
-    onStart: () => { state.command.active = true; setCommandStatus('🎙 Listening for a command…'); updateCommandButton(); },
-    onInterim: (t) => { if (t) setCommandStatus(`🎙 “${t}”`); },
-    onFinal: (t) => { state.command.heard = `${state.command.heard} ${t}`.trim(); },
+    // Commands can be said in the dictation language: "कन्फर्म", "అమోక్సిసిలిన్ ఐదు రోజులు".
+    lang: state.draft.language || state.language,
+    processLocally: speechMode() === 'local',
+    continuous: true,
+    onStart: () => { state.command.active = true; setCommandStatus('🎙 Listening for a command…'); updateCommandButton(); stopAfter(10000); },
+    onInterim: (t) => { if (t) { setCommandStatus(`🎙 “${`${state.command.heard} ${t}`.trim()}”`); stopAfter(2500); } },
+    onFinal: (t) => { state.command.heard = `${state.command.heard} ${t}`.trim(); setCommandStatus(`🎙 “${state.command.heard}”`); stopAfter(1800); },
     onEnd: () => {
+      clearTimeout(silence);
       state.command.active = false;
       state.command.listener = null;
       updateCommandButton();
@@ -618,9 +1118,44 @@ function handleCommand(text) {
   setCommandStatus(`Heard: “${text}”`);
   let reply = '';
   switch (cmd.type) {
-    case 'confirm': confirmDraft(true); return;
-    case 'discard': discardDraft(); return;
+    case 'confirm': confirmDraft(true, { print: Boolean(cmd.print) }); return;
+    case 'note': {
+      // Keep the doctor's own words (and script) for the note, not the romanized form.
+      const own = text.replace(/^\s*(?:add\s+)?(?:a\s+)?(?:notes?|नोट|నోట్)\s*(?:that|:|-)?\s*/i, '').trim() || cmd.text;
+      d.notes = d.notes ? `${d.notes}\n${own}` : own;
+      reply = 'Note added';
+      break;
+    }
+    case 'repeatLast': {
+      if (d.kind === 'intake') { reply = 'Medicines are added by the doctor'; break; }
+      const h = patientHistory(d.patient, state.visits, state.appointments, { excludeAppointmentId: d.appointmentId, excludeVisitId: d.editingId, current: d });
+      if (!h.suggestions.length) {
+        setCommandStatus('No earlier prescription to repeat.');
+        speak(h.prescriptions.length ? 'All medicines from the last prescription are already added.' : 'There is no earlier prescription for this patient.', { onEnd: maybeListenAgain });
+        return;
+      }
+      reply = addSuggestions(h.suggestions);
+      break;
+    }
+    case 'notConfirm':
+      setCommandStatus('Okay, not saving.');
+      speak('Okay, not saving.', { onEnd: maybeListenAgain });
+      return;
+    case 'discard': requestDiscard(true); return;
     case 'readback': readBack(); return;
+    case 'updateMed': {
+      // The doctor re-stated a medicine already on the record with new details.
+      const m = d.medications[cmd.index];
+      const n = cmd.med;
+      if (n.strength != null) { m.strength = n.strength; if (n.unit) { m.unit = n.unit; m.unitAssumed = Boolean(n.unitAssumed); } }
+      if (n.frequency) m.frequency = n.frequency;
+      if (n.asNeeded) m.asNeeded = true;
+      if (n.durationDays != null) { m.durationDays = n.durationDays; m.ongoing = false; }
+      if (n.ongoing) { m.ongoing = true; m.durationDays = null; }
+      if (n.instructions) m.instructions = n.instructions;
+      reply = `${m.drug} updated: ${medLine(m)}`;
+      break;
+    }
     case 'setStrength': {
       const m = d.medications[cmd.index];
       clearUnclear(`medications.${cmd.index}.strength`);
@@ -655,30 +1190,62 @@ function handleCommand(text) {
       break;
     }
     case 'followUp': clearUnclear('followUpDays'); d.followUpDays = cmd.days; reply = `Review in ${formatDays(cmd.days)}`; break;
-    case 'addMeds': d.medications.push(...cmd.meds); reply = `Added ${cmd.meds.map((m) => m.drug).join(' and ')}`; break;
+    case 'addMeds': {
+      if (d.kind === 'intake') { reply = 'Medicines are added by the doctor'; break; }
+      // A medicine that is already on the record is updated, not added twice.
+      const done = [];
+      for (const n of cmd.meds) {
+        const m = d.medications.find((x) => x.drug.toLowerCase() === n.drug.toLowerCase());
+        if (!m) { d.medications.push(n); done.push(`Added ${n.drug}`); continue; }
+        for (const [k, v] of Object.entries(n)) if (v !== null && v !== '' && v !== false && k !== 'spoken') m[k] = v;
+        done.push(`${m.drug} updated`);
+      }
+      reply = done.join(', ');
+      break;
+    }
+    case 'setName': d.patient.name = cmd.name; reply = `Name: ${cmd.name}`; break;
     case 'removeMed': { const m = removeItem('medications', cmd.index); reply = `Removed ${m.drug}`; break; }
-    default:
-      if (state.config.llmEnabled) commandWithAI(text, d);
+    default: {
+      // Not a fixed command: read it like dictation ("BP 120 by 80", "temperature 101",
+      // "diagnosis viral fever", "advice drink water", "cough for 3 days") and merge what it finds.
+      const extra = parseTranscript(text, { expectName: false });
+      if (d.kind === 'intake') Object.assign(extra, { medications: [], diagnosis: '', advice: [], followUpDays: null });
+      const p = extra.patient;
+      const found = [
+        ...extra.complaints.map((c) => c.symptom), ...extra.findings, extra.diagnosis && `Diagnosis ${extra.diagnosis}`,
+        ...extra.medications.map((m) => m.drug), ...extra.advice.map((a) => `Advice: ${a}`), extra.followUpDays != null && `Review in ${formatDays(extra.followUpDays)}`,
+        p.age != null && `Age ${p.age}`, p.sex, p.phone && `Mobile ${p.phone}`,
+      ].filter(Boolean);
+      if (found.length) {
+        const merged = mergeRecords(d, extra);
+        Object.assign(d, { ...merged, patient: { ...merged.patient } });
+        reply = `Updated: ${found.join(', ')}`;
+        break;
+      }
+      if (state.config.llmEnabled && d.kind !== 'intake') commandWithAI(text, d);
       else commandNotUnderstood(text);
       return;
+    }
   }
   afterCommand(reply);
 }
 
 function afterCommand(reply) {
+  const d = state.draft;
   renderReview();
   setCommandStatus(`✓ ${reply}`);
-  const v = validateRecord(state.draft);
-  speak(`${reply}. ${v.ok ? 'Say Confirm to save.' : v.blocking[0].ask}`, { onEnd: maybeListenAgain });
+  const v = validateDraft(d);
+  speak(`${reply}. ${v.ok ? (d.kind === 'intake' ? 'Say Send to send to the doctor.' : 'Say Save to send it to the nurse.') : v.blocking[0].ask}`, { onEnd: maybeListenAgain });
 }
 
 function commandNotUnderstood(text) {
-  toast(`No command recognised in “${text}”.`, 'warn');
+  setCommandStatus(`Not understood: “${text}”`);
+  toast(`No command recognised in “${text}”. Try: “add Cetirizine 10 mg at night for 5 days”.`, 'warn');
   speak("Sorry, I didn't catch that. Please say it again.", { onEnd: maybeListenAgain });
 }
 
 // The on-device command parser did not understand: ask the AI model for a JSON patch.
-// Only edits are accepted (never Confirm or Discard), and the patch is re-checked here.
+// Only edits are accepted (never Save, Confirm or Discard), and the patch is re-checked here.
 async function commandWithAI(text, d) {
   setCommandStatus(`🧠 Interpreting “${text}”…`);
   let ops = [];
@@ -695,37 +1262,181 @@ async function commandWithAI(text, d) {
   const { record, applied } = applyRecordPatch(d, ops);
   if (!applied.length) { commandNotUnderstood(text); return; }
   state.draft = { ...d, ...record };
+  persistDraft();
   afterCommand(String(reply || 'Record updated').trim());
 }
 
-function confirmDraft(byVoice) {
+let saving = false;
+async function confirmDraft(byVoice, { print = false } = {}) {
   const d = state.draft;
-  if (!d) return;
-  const v = validateRecord(d);
+  if (!d || saving) return;
+  const v = validateDraft(d);
   if (!v.ok) {
     updateIssues();
-    toast(`Can't save yet: ${v.blocking[0].message}.`, 'error');
-    speak(`Cannot save yet. ${v.blocking[0].ask}`, { onEnd: byVoice ? maybeListenAgain : undefined });
+    toast(`Can't ${d.kind === 'intake' ? 'send' : 'save'} yet: ${v.blocking[0].message}.`, 'error');
+    speak(`Cannot ${d.kind === 'intake' ? 'send' : 'save'} yet. ${v.blocking[0].ask}`, { onEnd: byVoice ? maybeListenAgain : undefined });
     return;
   }
   stopCommandListening();
-  const record = JSON.parse(JSON.stringify({ ...d, status: 'confirmed', confirmedAt: Date.now(), confirmedBy: byVoice ? 'voice' : 'tap' }));
-  state.visits.push(record);
-  if (!saveVisits(state.visits)) toast('Saved for this session, but this browser blocked local storage.', 'warn');
+  saving = true;
+  try {
+    if (d.kind === 'intake') await sendIntake(d);
+    else await saveConsult(d, byVoice, print);
+  } catch (err) {
+    toast(`Not saved: ${err.message}. Your draft is kept; try again.`, 'error');
+    speak('Not saved. Please try again.');
+  } finally {
+    saving = false;
+  }
+}
+
+// Nurse: the intake joins today's queue with a token number.
+async function sendIntake(d) {
+  const appt = await createAppointment({
+    patient: d.patient, complaints: d.complaints, findings: d.findings, notes: d.notes,
+    transcript: d.transcript, language: d.language, takenBy: 'nurse',
+  });
   state.draft = null;
   state.transcript = '';
-  state.rxId = record.id;
-  speak(`Saved. The prescription for ${record.patient.name} is ready.`);
+  await refreshClinic();
+  const info = queueInfo();
+  const ahead = info.waiting.filter((a) => a.token < appt.token).length;
+  const wait = ahead || info.busy ? ` ${ahead} ahead, about ${info.eta(info.waiting.find((a) => a.id === appt.id) || appt)} minutes.` : ' Next in line.';
+  toast(`Token ${appt.token}: ${appt.patient.name} sent to the doctor.${wait}`, 'ok');
+  speak(`Token ${appt.token}. ${appt.patient.name} sent to the doctor.${wait}`);
+  show('home');
+}
+
+// Doctor: save the prescription and hand it to the nurse desk ("ready to print").
+// Walk-in patients get a queue entry too, so every prescription reaches the nurse the same way.
+// Printing is the nurse's job; on a device used without roles, "save and print" still prints here.
+async function saveConsult(d, byVoice, print) {
+  const record = JSON.parse(JSON.stringify({ ...d, status: 'confirmed', confirmedAt: Date.now(), confirmedBy: byVoice ? 'voice' : 'tap' }));
+  const original = d.editingId ? state.visits.find((x) => x.id === d.editingId) : null;
+  if (original) {
+    // Editing a saved visit: keep its id and original date, record when it was changed.
+    record.id = original.id;
+    record.confirmedAt = original.confirmedAt;
+    record.editedAt = Date.now();
+    record.appointmentId = original.appointmentId || record.appointmentId;
+  }
+  delete record.editingId;
+  delete record.kind;
+  delete record.token;
+  let apptId = record.appointmentId;
+  if (!apptId && state.role) {
+    const walkIn = await createAppointment({ patient: record.patient, complaints: record.complaints, findings: record.findings, notes: '', transcript: record.transcript, language: record.language, takenBy: 'doctor (walk-in)' });
+    apptId = walkIn.id;
+    record.appointmentId = apptId;
+  }
+  const saved = await saveVisit(record);
+  const at = state.visits.findIndex((x) => x.id === saved.id);
+  if (at >= 0) state.visits[at] = saved; else state.visits.push(saved);
+  // A changed prescription goes back to the nurse to be printed again.
+  if (apptId) await updateAppointment(apptId, { status: 'ready', visitId: saved.id }).catch(() => toast('Saved, but the nurse desk was not updated.', 'warn'));
+  state.draft = null;
+  state.transcript = '';
+  state.rxId = saved.id;
+  await refreshClinic();
+  const name = saved.patient.name;
+  if (state.role === 'doctor') {
+    const next = queueInfo().waiting[0];
+    toast(`${original ? 'Updated' : 'Saved'}: ${name}'s prescription is with the nurse for printing.${next ? ` Next: Token ${next.token}, ${next.patient?.name || ''}.` : ''}`, 'ok');
+    speak(`${original ? 'Updated' : 'Saved'}. Sent to the nurse.${next ? ` Next patient, token ${next.token}.` : ''}`);
+    show('home');
+    return;
+  }
   show('rx');
-  toast('Visit saved on this device.', 'ok');
+  toast(original ? 'Prescription updated.' : 'Prescription saved.', 'ok');
+  if (print) {
+    speak(`Saved. Printing the prescription for ${name}.`);
+    setTimeout(() => window.print(), 300);
+  } else {
+    speak(`${original ? 'Updated' : 'Saved'}. The prescription for ${name} is ready.`);
+  }
+}
+
+// ---------- nurse: print and hand over ----------
+function apptForVisit(visitId) {
+  return state.appointments.find((a) => a.visitId === visitId) || null;
+}
+
+async function printFromDesk(apptId) {
+  const a = state.appointments.find((x) => x.id === apptId);
+  if (!a?.visitId) return;
+  state.rxId = a.visitId;
+  show('rx');
+  setTimeout(() => {
+    window.print();
+    updateAppointment(a.id, { printed: true }).then(() => refreshClinic()).catch(() => {});
+  }, 300);
+}
+
+async function markHandedOver(apptId) {
+  try {
+    const a = await updateAppointment(apptId, { status: 'completed' });
+    toast(`Token ${a.token}: ${a.patient?.name || ''} handed over. Done.`, 'ok');
+    await refreshClinic();
+    if (state.view === 'home') updateDesk();
+    else show('home');
+  } catch (err) { toast(`Could not update: ${err.message}`, 'error'); }
+}
+
+function readyRow(a) {
+  const v = state.visits.find((x) => x.id === a.visitId);
+  const meds = (v?.medications || []).map((m) => m.drug).join(', ') || 'No medicines';
+  const follow = v?.followUpDays ? ` · review ${formatDate(addDays(v.confirmedAt, v.followUpDays))}` : '';
+  return `<div class="queue-row ready">
+      <span class="token" aria-label="Token ${a.token}">${a.token}</span>
+      <span class="q-main"><strong>${esc(a.patient?.name || 'Unnamed')}</strong> <span class="muted">${esc(whoLine(a.patient))}</span>
+        <small>℞ ${esc(meds)}${esc(follow)}</small></span>
+      <span class="q-status">${a.printedAt ? '<span class="chip chip-ok">Printed</span>' : '<span class="chip chip-ready">Not printed</span>'}</span>
+      <span class="q-action">
+        <button class="btn btn-primary btn-sm" type="button" data-print="${esc(a.id)}">🖨 ${a.printedAt ? 'Print again' : 'Print'}</button>
+        <button class="btn btn-sm" type="button" data-handover="${esc(a.id)}">✓ Handed over</button>
+      </span>
+    </div>`;
+}
+
+// Discarding loses the consultation, so it always needs a second "discard" (voice) or tap.
+function requestDiscard(byVoice) {
+  if (state.discardArmedUntil > Date.now()) { state.discardArmedUntil = 0; discardDraft(); return; }
+  state.discardArmedUntil = Date.now() + 8000;
+  const btn = $('#btn-discard');
+  if (btn) btn.textContent = 'Tap again to discard';
+  setTimeout(() => {
+    if (state.discardArmedUntil && state.discardArmedUntil <= Date.now()) {
+      state.discardArmedUntil = 0;
+      const b = $('#btn-discard');
+      if (b) b.textContent = 'Discard';
+    }
+  }, 8100);
+  const msg = state.draft?.editingId ? 'Say discard again to drop your changes.' : 'Say discard again to delete this draft. Nothing will be saved.';
+  if (byVoice) {
+    setCommandStatus(`⚠ ${msg}`);
+    speak(msg, { onEnd: maybeListenAgain });
+  } else {
+    toast('Tap Discard again to confirm. Nothing will be saved.', 'warn');
+  }
 }
 
 function discardDraft() {
   stopCommandListening();
+  const editingId = state.draft?.editingId;
+  const apptId = !editingId && state.draft?.appointmentId;
+  if (apptId) updateAppointment(apptId, { status: 'waiting' }).then(() => refreshClinic()).catch(() => {});
   state.draft = null;
   state.transcript = '';
+  state.appendMode = false;
+  if (editingId) {
+    speak('Changes discarded.');
+    toast('Changes discarded. The saved prescription is unchanged.');
+    state.rxId = editingId;
+    show('rx');
+    return;
+  }
   speak('Discarded.');
-  toast('Draft discarded. Nothing was saved.');
+  toast(apptId ? 'Discarded. The patient is back in the waiting queue.' : 'Draft discarded. Nothing was saved.');
   show('home');
 }
 
@@ -765,8 +1476,10 @@ function renderRx() {
   const line = (label, value) => (value ? `<p><span class="rx-label">${label}</span>${esc(value)}</p>` : '');
   $('#view-rx').innerHTML = `
     <div class="rx-toolbar no-print">
-      <button class="btn btn-primary" id="btn-next" type="button">🎙 Next patient</button>
-      <button class="btn" id="btn-print" type="button">🖨 Print / save PDF</button>
+      <button class="btn btn-primary" id="btn-next" type="button">${state.role === 'nurse' ? '← Nurse desk' : state.role === 'doctor' && queueInfo().waiting.length ? `▶ Next patient (Token ${queueInfo().waiting[0].token})` : '🎙 Next patient'}</button>
+      ${state.role === 'nurse' ? '' : '<button class="btn" id="btn-edit" type="button">✏️ Edit / add more</button>'}
+      ${state.role === 'nurse' && apptForVisit(rec.id) && apptForVisit(rec.id).status !== 'completed' ? '<button class="btn btn-success" id="btn-handover" type="button">✓ Handed over</button>' : ''}
+      ${state.role === 'doctor' ? '' : '<button class="btn" id="btn-print" type="button">🖨 Print / save PDF</button>'}
       <button class="btn" id="btn-copy" type="button">Copy as text</button>
       <button class="btn" id="btn-fhir" type="button">Export FHIR R4 JSON</button>
       <button class="btn btn-ghost" id="btn-all" type="button">All visits</button>
@@ -791,17 +1504,43 @@ function renderRx() {
       ${line('Advice', (rec.advice || []).join('; '))}
       ${rec.followUpDays ? line('Follow-up', `${formatDate(addDays(when, rec.followUpDays))} (in ${formatDays(rec.followUpDays)})`) : ''}
       <footer class="rx-foot">
-        <span>Confirmed ${rec.confirmedBy === 'voice' ? 'by voice ' : ''}at ${timeOf(when)} · dictated with ClinVox</span>
+        <span>Confirmed ${rec.confirmedBy === 'voice' ? 'by voice ' : ''}at ${timeOf(when)}${rec.editedAt ? ` · edited ${formatDate(new Date(rec.editedAt))} ${timeOf(new Date(rec.editedAt))}` : ''} · dictated with ClinVox</span>
         <span class="rx-sign">Signature</span>
       </footer>
     </article>`;
-  $('#btn-next').onclick = startNew;
+  $('#btn-next').onclick = () => {
+    const next = state.role === 'doctor' ? queueInfo().waiting[0] : null;
+    if (next) startConsult(next);
+    else if (state.role) show('home');
+    else startNew();
+  };
+  const handover = $('#btn-handover');
+  if (handover) handover.onclick = () => markHandedOver(apptForVisit(rec.id).id);
+  if (!$('#btn-edit')) { bindRxRest(rec, s, p, when); return; }
+  $('#btn-edit').onclick = () => {
+    const copy = JSON.parse(JSON.stringify(rec));
+    state.draft = { ...copy, status: 'draft', kind: 'consult', editingId: rec.id };
+    state.appendMode = false;
+    show('review');
+  };
+  bindRxRest(rec, s, p, when);
+}
+
+function bindRxRest(rec, s, p, when) {
   $('#btn-all').onclick = () => show('home');
-  $('#btn-print').onclick = () => window.print();
-  $('#btn-copy').onclick = async () => toast((await copyText(buildRxText(rec, s))) ? 'Prescription copied as text.' : 'Copy failed: select and copy manually.', 'ok');
+  const printBtn = $('#btn-print');
+  if (printBtn) printBtn.onclick = () => {
+    window.print();
+    const a = apptForVisit(rec.id);
+    if (a) updateAppointment(a.id, { printed: true }).then(() => refreshClinic()).catch(() => {});
+  };
+  $('#btn-copy').onclick = async () => {
+    const ok = await copyText(buildRxText(rec, s));
+    toast(ok ? 'Prescription copied as text.' : 'Copy failed: select and copy manually.', ok ? 'ok' : 'error');
+  };
   $('#btn-fhir').onclick = () => {
-    const slug = (p.name || 'patient').toLowerCase().replace(/[^a-z0-9]+/g, '-');
-    download(`clinvox-${slug}-${when.toISOString().slice(0, 10)}.fhir.json`, JSON.stringify(toFhirBundle(rec, s), null, 2), 'application/fhir+json');
+    const slug = (p.name || 'patient').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '') || 'patient';
+    download(`clinvox-${slug}-${localDate(when)}.fhir.json`, JSON.stringify(toFhirBundle(rec, s), null, 2), 'application/fhir+json');
     toast('FHIR R4 bundle downloaded.', 'ok');
   };
 }
@@ -823,6 +1562,9 @@ function openSettings() {
       </div>
       <label class="tick"><input type="checkbox" name="autoReadBack" ${s.autoReadBack ? 'checked' : ''}> Read the record back automatically</label>
       <label class="tick"><input type="checkbox" name="listenAfterReadBack" ${s.listenAfterReadBack ? 'checked' : ''}> Listen for “Confirm” after the read-back</label>
+      <label class="tick"><input type="checkbox" name="allowCloudSpeech" ${s.allowCloudSpeech ? 'checked' : ''}> Use the browser's cloud speech service when on-device speech is not available</label>
+      <p class="muted small">Speech now: ${{ local: 'on-device, audio never leaves this computer', cloud: 'browser cloud service', off: 'off (type or Wispr Flow)' }[speechMode()]}. Turn the option off to guarantee audio is never sent to a cloud service.</p>
+      <p class="muted small">🖨 Printing uses this computer's printer (A5 prescription). To print with no dialog after “save and print”, start Chrome with <code>--kiosk-printing</code>: it then prints straight to the default printer.</p>
       <div class="ai-box ${c.llmEnabled ? 'on' : ''}">
         <strong>AI extraction: ${c.llmEnabled ? `on (${esc(c.model)} via ${esc(c.provider)})` : 'key not set'}</strong>
         <p>${c.llmEnabled
@@ -846,9 +1588,13 @@ function openSettings() {
       language: String(fd.get('language') || 'en-IN'),
       autoReadBack: fd.get('autoReadBack') === 'on',
       listenAfterReadBack: fd.get('listenAfterReadBack') === 'on',
+      allowCloudSpeech: fd.get('allowCloudSpeech') === 'on',
     };
     state.language = state.settings.language;
     saveSettings(state.settings);
+    renderBadges();
+    refreshSpeechStatus();
+    if (state.view === 'capture') updateMicUI();
     toast('Settings saved.', 'ok');
     if (state.view === 'rx') renderRx();
   };
@@ -860,6 +1606,13 @@ function openSettings() {
 function bindGlobal() {
   $('#brand').onclick = (e) => { e.preventDefault(); show('home'); };
   $('#btn-settings').onclick = openSettings;
+  $('#btn-role').onclick = () => {
+    state.role = null;
+    state.settings = { ...state.settings, role: null };
+    saveSettings(state.settings);
+    renderRoleButton();
+    show('home');
+  };
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') { stopSpeaking(); stopListening(true); stopCommandListening(); }
     if (e.code !== 'Space' || e.repeat || state.view !== 'capture') return;
@@ -883,9 +1636,21 @@ async function init() {
     const res = await fetch('/api/config', { cache: 'no-store' });
     if (res.ok) state.config = { ...state.config, ...(await res.json()) };
   } catch { /* served as static files: no AI, on-device parser only */ }
+  // The clinic store needs the ClinVox server; opened as plain files, this device keeps its own records.
+  if (!state.config.clinicStore) useLocalStore();
+  await refreshClinic({ quiet: false });
+  try {
+    const moved = await migrateLocalVisits();
+    if (moved) { toast(`${moved} earlier visit(s) from this browser moved to the clinic records.`, 'ok'); await refreshClinic(); }
+  } catch { /* keep them in the browser and try next time */ }
   renderBadges();
+  renderRoleButton();
   bindGlobal();
   show('home');
+  refreshSpeechStatus();
+  if (state.draft) toast('An unsaved draft was restored. Open it from the queue screen.', 'info');
+  // Keep the queue live: the nurse's new patients appear on the doctor's screen within a few seconds.
+  setInterval(() => { if (document.visibilityState === 'visible') refreshClinic(); }, 4000);
 }
 
 init();

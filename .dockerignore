@@ -6,3 +6,5 @@ docs
 *.md
 .env
 .env.*
+data
+certs
