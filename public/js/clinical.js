@@ -483,11 +483,17 @@ export function buildReadBack(record, validation = validateRecord(record)) {
     if (m.instructions && !freq.includes(m.instructions)) bits.push(m.instructions);
     parts.push(bits.join(', '));
   }
+  const advice = (record.advice || []).map((a) => str(a).replace(/[.;,\s]+$/, '')).filter(Boolean);
+  // Lower-case the first letter after "Advice:", but leave acronyms ("ORS ...") alone.
+  if (advice.length) parts.push(`Advice: ${advice.map((a) => (/^[A-Z][a-z]/.test(a) ? a.charAt(0).toLowerCase() + a.slice(1) : a)).join('; ')}`);
   if (record.followUpDays) parts.push(`Review in ${formatDays(record.followUpDays)}`);
-  if (validation.ok) parts.push('Say Confirm to save');
+  if (validation.ok) parts.push('Say Save to send it to the nurse');
   else {
-    const n = validation.blocking.length;
-    parts.push(`${n > 1 ? `${n} details are missing. ` : ''}${validation.blocking[0].ask}`);
+    // Ask for missing details first; warnings that only need the doctor's "yes" (ack: true) come after.
+    const missing = validation.blocking.filter((b) => !b.ack);
+    const n = missing.length;
+    if (n) parts.push(`${n > 1 ? `${n} details are missing. ` : ''}${missing[0].ask}`);
+    else parts.push(validation.blocking.map((b) => { const t = str(b.ask || b.message); return /[.?!]$/.test(t) ? t : `${t}.`; }).join(' '));
   }
   return parts.filter(Boolean).join('. ').replace(/\.\./g, '.') + (validation.ok ? '.' : '');
 }

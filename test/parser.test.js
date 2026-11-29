@@ -132,7 +132,7 @@ test('Read-back asks for what is missing', () => {
   const text = buildReadBack(r);
   assert.match(text, /Duration for Amoxicillin\?/);
   const ok = parseTranscript('Patient Rajesh, 42, fever for 3 days; Paracetamol 650 mg SOS');
-  assert.match(buildReadBack(ok), /Say Confirm to save\.$/);
+  assert.match(buildReadBack(ok), /Say Save to send it to the nurse\.$/);
 });
 
 test('AI output is sanitised into the same shape', () => {
