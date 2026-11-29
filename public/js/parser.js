@@ -429,6 +429,15 @@ const REVIEW_IF_RE = /\b(?:review|come back|revisit)\s+(?:earlier\s+)?if\s+([^;,
 const DX_STOP = ['prescribe[ds]?', 'rx', 'tab', 'tablets?', 'start', 'give', 'advice', 'medicines?',
   ...FORMULARY.flatMap((e) => [e.name.toLowerCase(), ...e.aliases]).map(escapeRe)].join('|');
 const DIAGNOSIS_RE = new RegExp(`\\b(?:diagnosis|dx|impression|provisional diagnosis|probable|likely|suspected|looks like)\\s*(?:is|:|-|of)?\\s*([a-z][a-z0-9 '/-]{2,48}?)\\s*(?=[;,.]|$|\\s+(?:${DX_STOP})\\b|\\s+[a-z-]+\\s+\\d)`, 'i');
+// A common OPD diagnosis said on its own, without "diagnosis", as a whole clause: "Viral fever. Paracetamol ...".
+// Only a whole clause counts, so "fever for 3 days" stays a complaint.
+const KNOWN_DIAGNOSES = ['viral fever', 'viral infection', 'urti', 'upper respiratory (?:tract )?infection', 'lrti', 'common cold',
+  'pharyngitis', 'tonsillitis', 'sinusitis', 'allergic rhinitis', 'bronchitis', 'asthma', 'pneumonia', 'otitis media',
+  'gastritis', 'gastroenteritis', 'acid peptic disease', 'apd', 'gerd', 'acidity', 'dyspepsia', 'food poisoning', 'dysentery',
+  'uti', 'urinary tract infection', 'hypertension', 'type 2 diabetes(?: mellitus)?', 'diabetes(?: mellitus)?', 't2dm', 'dm',
+  'migraine', 'tension headache', 'vertigo', 'anaemia', 'anemia', 'hypothyroidism', 'dengue', 'typhoid', 'enteric fever', 'malaria',
+  'conjunctivitis', 'dermatitis', 'fungal infection', 'scabies', 'osteoarthritis', 'low back pain', 'sprain'].join('|');
+const KNOWN_DIAGNOSIS_RE = new RegExp(`(?:^|[;,.])\\s*((?:(?:acute|chronic|mild|suspected|seasonal)\\s+)?(?:${KNOWN_DIAGNOSES}))\\s*(?=[;,.]|$)`, 'i');
 const ADVICE_HINT = /\b(?:drink|water|fluids?|rest|avoid|steam|gargles?|diet|exercise|walk|sleep|salt|oily|spicy|fried|paani|pani|aaram|parhez|neellu|vishranti|warm|plenty|light food|soft diet|monitor|check sugar|check bp)\b/i;
 
 export function findFollowUp(text) {
@@ -524,6 +533,12 @@ export function parseTranscript(transcript, { expectName = true } = {}) {
   if (dx) {
     record.diagnosis = sentence(dx[1]);
     text = text.replace(dx[0], ' ; ');
+  } else {
+    const known = text.match(KNOWN_DIAGNOSIS_RE);
+    if (known) {
+      record.diagnosis = /^[a-z0-9]{2,4}$/.test(known[1]) ? known[1].toUpperCase() : sentence(known[1]);
+      text = text.replace(known[0], ' ; ');
+    }
   }
 
   const mentions = findMedicationMentions(text);
