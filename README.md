@@ -21,7 +21,7 @@ Then open **http://localhost:3000** in **Chrome or Edge**. Those browsers suppor
 
 - **No API key is needed.** Extraction runs on the device, and the header shows *"Extraction: Local · AI key not set"*.
 - If you don't have Docker, run `node server.js` instead (Node 18+, no `npm install` needed).
-- To run the tests: `npm test` (144 tests, using Node's built-in test runner). To score the parser and the safety gate on 111 scripted dictations and 38 voice commands: `npm run eval` (see [Safety checks](#safety-checks)).
+- To run the tests: `npm test` (149 tests, using Node's built-in test runner). To score the parser and the safety gate on 111 scripted dictations and 38 voice commands: `npm run eval` (see [Safety checks](#safety-checks)).
 
 ## Try it in 60 seconds
 
