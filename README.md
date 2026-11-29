@@ -21,7 +21,7 @@ Then open **http://localhost:3000** in **Chrome or Edge**. Those browsers suppor
 
 - **No API key is needed.** Extraction runs on the device, and the header shows *"Extraction: Local · AI key not set"*.
 - If you don't have Docker, run `node server.js` instead (Node 18+, no `npm install` needed).
-- To run the tests: `npm test` (54 tests, using Node's built-in test runner).
+- To run the tests: `npm test` (115 tests, using Node's built-in test runner). To score the parser and the safety gate on 111 scripted dictations and 38 voice commands: `npm run eval` (see [Safety checks](#safety-checks)).
 
 ## Try it in 60 seconds
 
@@ -57,12 +57,24 @@ The queue and saved prescriptions live on the clinic's own ClinVox server (a Doc
 |---|---|
 | **Speak** | Live dictation with the browser's Web Speech API (`en-IN`, `hi-IN`, `te-IN`), push-to-talk with Space, or dictate into the text box with **Wispr Flow** or any other dictation tool. |
 | **Structure** | An **on-device parser** extracts the patient, complaints with their durations, findings (BP, sugar…), diagnosis, medicines (strength, unit, frequency, duration, SOS, instructions), advice and follow-up. It understands mixed speech ("do din se pet dard", "sugar levels ekkuva ga unnayi", "continue cheyyandi"), Indian prescription shorthand (OD/BD/TDS/QID/HS/SOS/AC/PC, `1-0-1`), common brand names (Dolo → Paracetamol, Pan → Pantoprazole) and self-corrections ("500, no, make it 650"). |
-| **Check** | Safety rules block saving an empty prescription (no medicines and no advice) and block saving until every medicine has a strength, unit, frequency and duration (or SOS/continue). Warnings flag units that weren't spoken, **unusual strengths** (e.g. "fifteen" heard as "fifty") and **sound-alike drugs** (Metformin ↔ Metronidazole). |
+| **Check** | Safety rules block saving an empty prescription (no medicines and no advice) and block saving until every medicine has a strength, unit, frequency and duration (or SOS/continue). Doses above the usual maximum, allergies, drugs not in the list and misheard drug names also block saving until the doctor confirms them (see [Safety checks](#safety-checks)). Warnings flag units that weren't spoken, **unusual strengths** (e.g. "fifteen" heard as "fifty") and **sound-alike drugs** (Metformin ↔ Metronidazole). |
 | **Read back** | Speech synthesis reads a short summary and asks for anything missing ("Duration for Amoxicillin?"). Then it listens for a command. |
 | **Voice commands** | In English, Hindi or Telugu: "Save" / "Confirm", "Send" (nurse), "Same as last time", "BP 120 by 80", "temperature 101", "diagnosis viral fever", "advice …", "stop Amoxicillin", "give/start/add <any medicine>" (spelling mistakes from speech are matched to the drug list), "Amoxicillin for 5 days", "Change Paracetamol to 500 mg", "Add Cetirizine 10 mg at night for 5 days", "Remove Cetirizine", "Note: …", "Review in 1 week", "Read back", "Discard" (asks twice). "Don't confirm" never saves. With an AI key set, commands the on-device parser doesn't understand are sent (as text) to the AI model, which returns a checked JSON patch of the record. The AI can only edit fields: it can never confirm, save or discard. |
 | **Unsure fields** | With an AI key set, the model also lists fields it was unsure about (`missingOrUnclear`). They are highlighted in amber on the review screen until the doctor checks or edits them. |
 | **Output** | An A5 printable prescription, copy as text (for WhatsApp or a hospital system), and a **FHIR R4 Bundle** (Patient, Encounter, Condition, Observation, MedicationRequest, Appointment) ready for ABDM/ABHA integration. |
 | **OPD data** | The doctor's desk shows today's **OPD summary** (visits confirmed, confirmed by voice, medicines prescribed, follow-ups, top complaints and medicines) and exports all confirmed visits as **CSV** for the clinic or health department. The CSV is created in the browser. |
+
+## Safety checks
+
+Saving stays blocked while any of these is open. Missing details are asked first, then each warning is read out one at a time; the doctor says **"yes"** ("haan ji", "avunu", "correct", "theek hai") or taps **I've checked** to confirm it. Editing that medicine later asks again, and the confirmation is stored with the visit.
+
+- **Dose limits:** daily dose = strength × tablets per dose × doses a day, checked against the usual adult maximum for about 20 common OPD drugs (`public/js/limits.js`, from the National Formulary of India, BNF and product labels). Example: "Paracetamol 1000 mg, 2 tablets, four times a day" is 8 g a day. Vitamin D3 60,000 IU is allowed only weekly or as a single dose.
+- **Allergy check:** an allergy written in the nurse's note, the findings or the dictation ("allergic to penicillin", "penicillin se allergy", Devanagari and Telugu script too) is checked against the medicines, including penicillin → cephalosporin cross-reaction, NSAIDs and sulfa. "No known drug allergies" is ignored.
+- **Unlisted drugs:** a real drug that is not in the demo formulary is recognised from a list of about 650 generic names (mostly the Jan Aushadhi / PMBJP list, `public/js/known-drugs.js`). It is kept under its own name and flagged, never swapped for a sound-alike (Lorazepam is not turned into Clonazepam).
+- **Misheard names:** when a misheard word is matched to a formulary drug ("amoxicilin" → Amoxicillin), the app says what it heard and asks.
+- **Safer dictation and commands:** "3 days, no, 5 days" keeps 5, but "for 3 days, no alcohol for 7 days" keeps 3; "maximum 4 times a day" is a limit, not the frequency; "stop Amlodipine" adds "Stop Amlodipine" advice instead of prescribing it; "2 tablets" is a count, not 2 mg. "Send him for chest x-ray" never saves, "cancel cetirizine" removes only Cetirizine, and "change Amoxicillin to 7" asks "milligrams or days?".
+- **Server-side gate:** the server runs the same check on every save (`PUT /api/visits/:id` returns 422 `unsafe_record`), so the API cannot be used to skip it. With `CLINIC_PIN` set, 10 wrong PINs within 10 minutes lock that address out for a while.
+- **Evaluation:** `npm run eval` scores the parser and the gate on `eval/cases.json` (96 dictations, 38 commands) and reports micro-F1, exact prescriptions and **unsafe passes** (Save enabled on a wrong or must-block prescription). `npm run eval -- --file eval/heldout.json` runs 15 separately written dictations; currently 12/15 are exact and the other 3 are blocked for review, with 0 unsafe passes. `--strict` exits 1 on any unsafe pass.
 
 ## Optional: AI extraction
 
@@ -80,7 +92,7 @@ Any **OpenAI-compatible** chat API works: OpenAI, Google Gemini's OpenAI endpoin
 - **Speech on the device where the browser supports it.** ClinVox uses Chrome's on-device speech recognition when the language pack is available (a download button appears when it can be installed). Otherwise it can use the browser's cloud speech service; the header says which one is in use (*"Processing: Local"* or *"Processing: Cloud (demo)"*), and **Settings → cloud speech off** guarantees audio never leaves the computer. ClinVox never stores audio.
 - **Records stay in the clinic**, in one JSON file on the ClinVox server (`/app/data`, a Docker volume). Optional `CLINIC_PIN` protects them on the network. Unsent drafts are kept in the browser, so a reload never loses a consultation.
 - The AI proxy only accepts JSON from the app itself (other websites are refused) and is rate limited, so nobody else can spend the clinic's API key.
-- **Nothing is saved without an explicit Confirm**, and Confirm is disabled while required fields are missing.
+- **Nothing is saved without an explicit Confirm**, and Confirm is disabled while required fields are missing or a safety warning is unconfirmed. The server checks this again on every save.
 - The server never logs transcripts.
 - All speech and extraction calls sit behind small modules (`speech.js`, `/api/extract`, `/api/command`), so an on-device or on-premise model can replace cloud services later.
 
@@ -93,6 +105,8 @@ public/css/styles.css  responsive UI with large touch targets and an A5 print la
 public/js/app.js       views: home → dictate → review (voice commands) → prescription
 public/js/parser.js    on-device extraction for English / Hindi / Telugu mixed speech, plus the voice-command parser
 public/js/clinical.js  demo formulary, safety checks, read-back and prescription text
+public/js/limits.js    dose limits, frequency rules and allergy classes used by the safety checks
+public/js/known-drugs.js  real generic names outside the formulary, so they are flagged instead of mis-matched
 public/js/speech.js    Web Speech API wrappers (recognition + synthesis)
 public/js/fhir.js      FHIR R4 export
 public/js/translit.js  Hindi (Devanagari) and Telugu script → romanized text, number words, drug names spoken in script
@@ -102,13 +116,16 @@ public/js/report.js    OPD summary and CSV export (no DOM, tested in Node)
 test/parser.test.js    parser, commands, history and FHIR tests in English, Hindi and Telugu
 test/server.test.js    server tests: AI proxy safety, clinic store, PIN, restart persistence
 test/features.test.js  unsure fields, voice-edit patches, OPD summary and CSV
+test/safety-*.test.js  safety checks: dictation, drugs, commands, warnings, server gate, cross-module contract
+eval/                  npm run eval: scripted and held-out dictations, command cases, scoring harness
 ```
 
 There's no framework, build step or npm dependency, so `docker compose up` works first time.
 
 ## Limitations (prototype)
 
-- The on-device parser uses rules and a ~30-drug demo formulary. It covers common OPD phrasing, not every way a doctor might speak. The optional AI mode handles more variety.
+- The on-device parser uses rules and a ~30-drug demo formulary (other real drugs are kept but flagged for confirmation). It covers common OPD phrasing, not every way a doctor might speak. The optional AI mode handles more variety.
+- Dose limits cover about 20 drugs and are adult oral maximums; there is no weight, age or renal adjustment.
 - Live speech recognition quality depends on the browser engine, especially for mixed Telugu and Hindi with English. Dictating into the text box with Wispr Flow is the fallback.
 - This is a documentation aid, not a clinical decision system. The doctor reviews and confirms every record.
 
