@@ -493,7 +493,12 @@ export function buildReadBack(record, validation = validateRecord(record)) {
     const missing = validation.blocking.filter((b) => !b.ack);
     const n = missing.length;
     if (n) parts.push(`${n > 1 ? `${n} details are missing. ` : ''}${missing[0].ask}`);
-    else parts.push(validation.blocking.map((b) => { const t = str(b.ask || b.message); return /[.?!]$/.test(t) ? t : `${t}.`; }).join(' '));
+    else {
+      // "Yes" confirms one warning at a time (the first), so only that one is asked here.
+      const k = validation.blocking.length;
+      const t = str(validation.blocking[0].ask || validation.blocking[0].message);
+      parts.push(`${k > 1 ? `${k} warnings need your confirmation. ` : ''}${/[.?!]$/.test(t) ? t : `${t}.`}`);
+    }
   }
   return parts.filter(Boolean).join('. ').replace(/\.\./g, '.') + (validation.ok ? '.' : '');
 }
