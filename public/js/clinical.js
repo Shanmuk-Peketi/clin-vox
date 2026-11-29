@@ -2,6 +2,8 @@
 // Pure functions only (no DOM), so the same code runs in the browser, the server and the tests.
 // The formulary is a small prototype list of common Indian OPD medicines, not a drug database.
 
+import { maxDoseIssue, frequencyIssue, findAllergies, allergyConflict } from './limits.js';
+
 export const FORMULARY = [
   { name: 'Paracetamol', aliases: ['paracetamol', 'acetaminophen', 'pcm', 'dolo', 'crocin', 'calpol'], strengths: [500, 650, 1000], unit: 'mg' },
   { name: 'Azithromycin', aliases: ['azithromycin', 'azithro', 'azee', 'azithral'], strengths: [250, 500], unit: 'mg' },
@@ -92,6 +94,7 @@ export function emptyRecord() {
     followUpDays: null,
     notes: '',
     missingOrUnclear: [], // field paths an AI model was unsure about, e.g. "medications.0.durationDays"
+    acknowledged: [], // safety warnings the doctor confirmed, e.g. "maxdose:0:Paracetamol" (see validateRecord)
   };
 }
 
@@ -139,6 +142,7 @@ export function sanitizeRecord(raw) {
   r.followUpDays = num(raw.followUpDays ?? raw.follow_up_days);
   r.notes = str(raw.notes);
   r.missingOrUnclear = [...new Set(arr(raw.missingOrUnclear ?? raw.missing_or_unclear).map(str).filter((p) => FIELD_PATH_RE.test(p)))];
+  r.acknowledged = [...new Set(arr(raw.acknowledged).map(str).filter((k) => k && k.length <= 120))].slice(0, 50);
   return applyUnitAssumptions(r);
 }
 
@@ -272,10 +276,61 @@ function toEntryUnit(value, unit, entryUnit) {
   return null;
 }
 
+// ---------- acknowledged safety warnings ----------
+// Some warnings block saving until the doctor confirms them ("Say yes to keep it", or the
+// "I've checked" button): a dose above the usual maximum, an unusual frequency, an allergy clash,
+// a drug outside the formulary, or a name the speech engine only approximately matched.
+// Each has a key "<kind>:<medicine index>:<drug>", stored in record.acknowledged once confirmed.
+export const ackKey = (kind, i, drug) => `${kind}:${i}:${str(drug).slice(0, 100)}`;
+const ackIndex = (key) => {
+  const m = String(key).match(/^[a-z]+:(\d+):/);
+  return m ? Number(m[1]) : null;
+};
+
+// What a confirmation is about: if any of these change, the doctor must confirm again.
+function medSignature(m) {
+  if (!m) return '';
+  return JSON.stringify([str(m.drug).toLowerCase(), num(m.strength), str(m.unit), str(m.frequency), !!m.asNeeded, num(m.durationDays), !!m.ongoing, str(m.instructions)]);
+}
+
+/**
+ * Drop the confirmations of every medicine that changed (drug, strength, unit, frequency, duration,
+ * SOS/continue or instructions) or no longer exists between `before` and `after` (medication lists,
+ * compared by position). Returns the acknowledged keys that still hold.
+ */
+export function pruneAcknowledgements(acknowledged, before = [], after = []) {
+  return arr(acknowledged).filter((key) => {
+    const i = ackIndex(key);
+    if (i == null) return false;
+    return i < arr(after).length && i < arr(before).length && medSignature(before[i]) === medSignature(after[i]);
+  });
+}
+
+/** After removing medicine `index`, keep the other medicines' confirmations pointing at them. */
+export function shiftAcknowledgements(acknowledged, index) {
+  return arr(acknowledged).flatMap((key) => {
+    const i = ackIndex(key);
+    if (i == null || i === index) return [];
+    return [i > index ? key.replace(/^([a-z]+):\d+:/, `$1:${i - 1}:`) : key];
+  });
+}
+
 // Safety checks. "blocking" issues keep the Confirm button disabled; "warnings" are highlighted.
+// Blocking issues that the doctor can confirm carry {ack: true, key} and come after the real gaps
+// (missing strength, duration...), which no confirmation can clear.
 export function validateRecord(record) {
   const blocking = [];
   const warnings = [];
+  const toConfirm = [];
+  const acknowledged = new Set(arr(record.acknowledged).map(str));
+  const confirm = (issue) => {
+    if (acknowledged.has(issue.key)) warnings.push({ field: issue.field, medIndex: issue.medIndex, key: issue.key, acknowledged: true, message: `${issue.message} (confirmed by doctor)` });
+    else toConfirm.push({ ...issue, ack: true });
+  };
+  const allergies = findAllergies([
+    record.notes, record.diagnosis, record.transcript,
+    ...arr(record.findings), ...arr(record.advice), ...arr(record.complaints).map((c) => (typeof c === 'string' ? c : c?.symptom)),
+  ].filter((x) => typeof x === 'string' && x));
   const p = record.patient || {};
   if (!str(p.name)) blocking.push({ field: 'patient.name', message: 'Patient name is missing', ask: 'What is the patient name?' });
   if (p.age == null || p.age === '') warnings.push({ field: 'patient.age', message: 'Age not given' });
@@ -310,7 +365,36 @@ export function validateRecord(record) {
     }
     const alike = soundAlikeFor(entry ? entry.name : m.drug);
     if (alike) warnings.push({ field: `med.${i}.drug`, medIndex: i, message: `${name} sounds like ${alike}: check the drug name` });
+
+    if (!str(m.drug)) return;
+    const drugField = `med.${i}.drug`;
+    if (!entry) {
+      confirm({ field: drugField, medIndex: i, key: ackKey('unlisted', i, m.drug), message: `${name} is not in the ClinVox drug list: check the name and dose`, ask: `${name} is not in my drug list. Is that correct?` });
+    } else {
+      // The speech engine heard a different word and it was matched to this formulary name.
+      const heard = str(m.heardAs) || str(m.spoken);
+      const h = heard.toLowerCase();
+      if (h && h !== entry.name.toLowerCase() && h !== str(m.drug).toLowerCase() && !entry.aliases.includes(h)) {
+        confirm({ field: drugField, medIndex: i, key: ackKey('snapped', i, m.drug), message: `Heard '${heard}', matched ${name}`, ask: `I heard ${heard} and matched it to ${name}. Is that correct?` });
+      }
+    }
+    const clash = allergies.length ? allergyConflict([m.drug, ...(entry ? [entry.name, ...entry.aliases] : [])], allergies) : null;
+    if (clash) {
+      const what = clash.kind === 'drug'
+        ? { message: `Allergy: patient is allergic to ${clash.said}, and ${name} is prescribed`, ask: `The record says the patient is allergic to ${clash.said}. Say yes to keep ${name}, or remove it.` }
+        : clash.kind === 'cross'
+          ? { message: `Allergy: patient is allergic to ${clash.label}; ${name} is ${clash.member} and can cross-react`, ask: `The patient is allergic to ${clash.label}, and ${name} can cross-react. Say yes to keep it, or remove it.` }
+          : { message: `Allergy: patient is allergic to ${clash.label}, and ${name} is ${clash.member}`, ask: `The patient is allergic to ${clash.label}, and ${name} is ${clash.member}. Say yes to keep it, or remove it.` };
+      confirm({ field: drugField, medIndex: i, key: ackKey('allergy', i, m.drug), ...what });
+    }
+    if (entry && m.strength != null && m.strength !== '' && m.unit) {
+      const over = maxDoseIssue(m, entry.name);
+      if (over) confirm({ field: `med.${i}.strength`, medIndex: i, key: ackKey('maxdose', i, m.drug), ...over });
+    }
+    const freq = entry ? frequencyIssue(m, entry.name) : null;
+    if (freq) confirm({ field: `med.${i}.frequency`, medIndex: i, key: ackKey('freq', i, m.drug), ...freq });
   });
+  blocking.push(...toConfirm);
   return { ok: blocking.length === 0, blocking, warnings };
 }
 

@@ -3,7 +3,7 @@ import { parseTranscript, parseCommand, mergeRecords } from './parser.js';
 import {
   validateRecord, buildReadBack, buildRxText, sanitizeRecord, applyUnitAssumptions, applyRecordPatch, shiftFieldPaths,
   FREQUENCIES, UNITS, formatDose, formatFrequency, formatDuration, formatDays, formatDate, addDays,
-  emptyRecord, patientHistory, normalizePhone,
+  emptyRecord, patientHistory, normalizePhone, pruneAcknowledgements, shiftAcknowledgements,
 } from './clinical.js';
 import { Listener, speak, stopSpeaking, recognitionSupported, synthesisSupported, speechErrorMessage, onDeviceStatus, installOnDevice } from './speech.js';
 import { toFhirBundle } from './fhir.js';
@@ -667,7 +667,8 @@ async function extract(text, opts = {}) {
     });
     if (res.ok) {
       const data = await res.json().catch(() => null);
-      if (data?.record && typeof data.record === 'object') return { record: sanitizeRecord(data.record), source: 'ai' };
+      // Only the doctor confirms safety warnings: an AI record never carries acknowledgements.
+      if (data?.record && typeof data.record === 'object') return { record: { ...sanitizeRecord(data.record), acknowledged: [] }, source: 'ai' };
       return { record: local, source: 'rules', note: 'AI returned no record: used the on-device parser.' };
     }
     const err = await res.json().catch(() => ({}));
@@ -780,7 +781,7 @@ function renderReview() {
     </div>` : '';
   const commands = intake
     ? ['“Send” (to the doctor)', '“Read back”', '“Note: allergic to penicillin”', '“Discard”']
-    : ['“Save” · “Send to nurse”', '“Same as last time”', '“Amoxicillin for 5 days”', '“Change Paracetamol to 500 mg”', '“Add Cetirizine 10 mg at night for 5 days”', '“Remove Cetirizine”', '“Note: recheck BP next visit”', '“Review in 1 week”', '“Read back” · “Discard”'];
+    : ['“Save” · “Send to nurse”', '“Same as last time”', '“Amoxicillin for 5 days”', '“Change Paracetamol to 500 mg”', '“Add Cetirizine 10 mg at night for 5 days”', '“Remove Cetirizine”', '“Yes” (keep a flagged medicine)', '“Note: recheck BP next visit”', '“Review in 1 week”', '“Read back” · “Discard”'];
   $('#view-review').innerHTML = `
     <div class="review-head">
       <div>${head}</div>
@@ -858,6 +859,12 @@ function renderReview() {
         : `<button class="btn btn-success" id="btn-confirm" type="button">${d.editingId ? '✓ Save changes' : '✓ Save &amp; send to nurse'}</button>`}
     </div>`;
   bindReview();
+  $('#issues')?.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-ack]');
+    if (!b) return;
+    acknowledge([b.dataset.ack]);
+    updateIssues();
+  });
   updateIssues();
   updateCommandButton();
   $$('[data-suggest]').forEach((b) => {
@@ -872,7 +879,7 @@ function renderReview() {
 function addSuggestions(meds) {
   const d = state.draft;
   if (!d || !meds.length) return '';
-  for (const m of meds) d.medications.push({ ...JSON.parse(JSON.stringify(m)), spoken: '', unitAssumed: false });
+  for (const m of meds) d.medications.push({ ...JSON.parse(JSON.stringify(m)), spoken: '', heardAs: '', unitAssumed: false });
   renderReview();
   return `Added ${meds.map((m) => m.drug).join(' and ')} from the last prescription`;
 }
@@ -887,7 +894,31 @@ function validateIntake(d) {
   if (!(d.findings || []).length) warnings.push({ field: 'findings', message: 'No vitals recorded' });
   return { ok: !blocking.length, blocking, warnings };
 }
-const validateDraft = (d) => (d.kind === 'intake' ? validateIntake(d) : validateRecord(d));
+const validateDraft = (d) => (d.kind === 'intake' ? validateIntake(d) : (syncAcknowledgements(d), validateRecord(d)));
+
+// A confirmed safety warning ("Say yes to keep it") holds only for the medicine as it was when the
+// doctor confirmed it. The medicines are remembered at each check; any medicine that changed since
+// (drug, strength, frequency, duration, instructions) loses its confirmations and is asked again.
+let ackSnapshot = { id: null, meds: [] };
+function syncAcknowledgements(d) {
+  if (!d || d.kind === 'intake') return;
+  const meds = JSON.parse(JSON.stringify(d.medications || []));
+  if (ackSnapshot.id === d.id && (d.acknowledged || []).length) {
+    const kept = pruneAcknowledgements(d.acknowledged, ackSnapshot.meds, meds);
+    if (kept.length !== d.acknowledged.length) {
+      d.acknowledged = kept;
+      if (d === state.draft) persistDraft();
+    }
+  }
+  ackSnapshot = { id: d.id, meds };
+}
+
+function acknowledge(keys) {
+  const d = state.draft;
+  if (!d || !keys.length) return;
+  d.acknowledged = [...new Set([...(d.acknowledged || []), ...keys])];
+  persistDraft();
+}
 
 function setPath(obj, path, value) {
   const keys = path.split('.');
@@ -916,6 +947,7 @@ function onFieldInput(e) {
   if (m) {
     const med = d.medications[Number(m[1])];
     if (m[2] === 'unit') med.unitAssumed = false;
+    if (m[2] === 'drug') { med.heardAs = ''; med.spoken = ''; }
     if (m[2] === 'ongoing') {
       const dur = $(`[data-path="medications.${m[1]}.durationDays"]`);
       if (dur) dur.disabled = Boolean(value);
@@ -981,6 +1013,10 @@ function removeItem(collection, index) {
   const d = state.draft;
   const [removed] = d[collection].splice(index, 1);
   d.missingOrUnclear = shiftFieldPaths(d.missingOrUnclear, collection, index);
+  if (collection === 'medications') {
+    d.acknowledged = shiftAcknowledgements(d.acknowledged, index);
+    if (ackSnapshot.id === d.id) ackSnapshot.meds.splice(index, 1);
+  }
   return removed;
 }
 
@@ -1018,14 +1054,16 @@ function updateIssues() {
       ? `<div class="issue issue-ok">✔ Ready to send. ${v.warnings.length ? 'Check the warnings below, then say “Send”.' : 'Say “Send” or tap Send to doctor.'}</div>`
       : `<div class="issue issue-ok">✔ Ready to save. ${v.warnings.length ? 'Check the warnings below, then say “Save”.' : 'Say “Save” to send it to the nurse for printing.'}</div>`;
     box.innerHTML = ok
-      + v.blocking.map((b) => `<div class="issue issue-block">✖ ${esc(b.message)}</div>`).join('')
-      + v.warnings.map((w) => `<div class="issue issue-warn">⚠ ${esc(w.message)}</div>`).join('')
+      + v.blocking.map((b) => (b.ack
+        ? `<div class="issue issue-block issue-ack"><span>⚠ ${esc(b.message)}</span><button type="button" class="btn btn-sm ack-btn" data-ack="${esc(b.key)}">I've checked</button></div>`
+        : `<div class="issue issue-block">✖ ${esc(b.message)}</div>`)).join('')
+      + v.warnings.map((w) => `<div class="issue ${w.acknowledged ? 'issue-acked' : 'issue-warn'}">${w.acknowledged ? '✔' : '⚠'} ${esc(w.message)}</div>`).join('')
       + (unclear.length ? `<div class="issue issue-warn">⚠ The AI model was unsure about: ${esc(unclear.map((p) => unclearLabel(d, p)).join(', '))}. Please check.</div>` : '');
   }
   for (const btn of [$('#btn-confirm'), $('#btn-confirm-print')]) {
     if (!btn) continue;
     btn.disabled = !v.ok;
-    btn.title = v.ok ? '' : 'Fill in the highlighted fields first';
+    btn.title = v.ok ? '' : v.blocking.every((b) => b.ack) ? 'Confirm the warnings first (I\'ve checked, or say “yes”)' : 'Fill in the highlighted fields first';
   }
   return v;
 }
@@ -1054,7 +1092,7 @@ function readBack() {
   const d = state.draft;
   if (!d || !synthesisSupported()) return;
   stopCommandListening();
-  const text = d.kind === 'intake' ? buildIntakeReadBack(d) : buildReadBack(d, validateRecord(d));
+  const text = d.kind === 'intake' ? buildIntakeReadBack(d) : buildReadBack(d, validateDraft(d));
   setCommandStatus('🔊 Reading back…');
   speak(text, {
     lang: 'en-IN',
@@ -1143,6 +1181,21 @@ function handleCommand(text) {
       return;
     case 'discard': requestDiscard(true); return;
     case 'readback': readBack(); return;
+    case 'acknowledge': {
+      // "Yes" confirms the warning that was just asked about (always blocking[0] in the read-back),
+      // one at a time, so the doctor hears every warning before it is confirmed.
+      const v = validateDraft(d);
+      const first = v.blocking[0];
+      if (!first) { reply = 'Nothing to confirm'; break; }
+      if (!first.ack) {
+        setCommandStatus(`Still needed: ${first.message}`);
+        speak(first.ask, { onEnd: maybeListenAgain });
+        return;
+      }
+      acknowledge([first.key]);
+      reply = 'Noted';
+      break;
+    }
     case 'updateMed': {
       // The doctor re-stated a medicine already on the record with new details.
       const m = d.medications[cmd.index];

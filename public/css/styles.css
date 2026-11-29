@@ -336,3 +336,8 @@ dialog::backdrop { background: rgba(15, 23, 42, 0.45); }
 .chip-ready { background: #fff7ed; color: #c2410c; border-color: #fed7aa; }
 .card-ready.has-items { border: 2px solid #fdba74; }
 .queue-row.ready { border-color: #fed7aa; }
+
+/* Safety warnings the doctor must confirm before saving ("I've checked" or saying "yes"). */
+.issue-ack { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; border: 1px solid var(--danger); }
+.issue-ack .ack-btn { flex: 0 0 auto; min-height: 36px; background: var(--card); color: var(--danger); border: 1px solid var(--danger); }
+.issue-acked { background: var(--ok-soft); color: var(--ok); }
