@@ -1,7 +1,7 @@
-# VaaniScribe
+# ClinVox
 
 **Voice-first prescriptions for India's busy outpatient clinics.**
-The doctor speaks the consultation in English, Hindi or Telugu (or a mix). VaaniScribe turns it into a structured visit note and a printable prescription, reads it back, and saves it only when the doctor says **"Confirm"**.
+The doctor speaks the consultation in English, Hindi or Telugu (or a mix). ClinVox turns it into a structured visit note and a printable prescription, reads it back, and saves it only when the doctor says **"Confirm"**.
 
 Built for the Scaler × Wispr Flow hackathon *India Runs on Voice*, in the Healthcare access theme.
 
@@ -59,7 +59,7 @@ Any **OpenAI-compatible** chat API works: OpenAI, Google Gemini's OpenAI endpoin
 
 ## Privacy and safety by design
 
-- **Audio is never stored or uploaded by VaaniScribe.** Live dictation uses the browser's speech service, which may process audio in the cloud. The header labels this honestly as *"browser service (demo)"*.
+- **Audio is never stored or uploaded by ClinVox.** Live dictation uses the browser's speech service, which may process audio in the cloud. The header labels this honestly as *"browser service (demo)"*.
 - **Records stay on the device** (browser storage). There is no login and no server database.
 - **Nothing is saved without an explicit Confirm**, and Confirm is disabled while required fields are missing.
 - The server never logs transcripts.

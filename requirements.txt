@@ -1,0 +1,20 @@
+# ClinVox runtime requirements
+#
+# ClinVox is a zero-dependency Node.js app: there are NO Python or npm packages to install.
+# This file only documents what you need on the machine. `pip install -r requirements.txt`
+# is a safe no-op.
+#
+# Option A (recommended, what judges run):
+#   Docker with the Compose plugin        -> docker compose up --build
+#
+# Option B (without Docker):
+#   Node.js >= 18 (22 LTS recommended)    -> node server.js
+#   Tests use Node's built-in runner      -> npm test
+#
+# Browser:
+#   Chrome or Edge for the live microphone (Web Speech API).
+#   Any modern browser works with the text box.
+#
+# Optional:
+#   An OpenAI-compatible chat API key for AI extraction (see .env.example).
+#   Without it the app uses its on-device parser and shows "AI key not set".

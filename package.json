@@ -1,5 +1,5 @@
 {
-  "name": "vaaniscribe",
+  "name": "clinvox",
   "version": "0.1.0",
   "description": "Voice-first clinical documentation for Indian OPDs: speak a consultation, get a structured, printable prescription.",
   "type": "module",

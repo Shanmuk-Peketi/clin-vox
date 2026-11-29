@@ -1,4 +1,4 @@
-// VaaniScribe: clinical vocabulary, demo formulary, safety checks and text builders.
+// ClinVox: clinical vocabulary, demo formulary, safety checks and text builders.
 // Pure functions only (no DOM), so the same code runs in the browser, the server and the tests.
 // The formulary is a small prototype list of common Indian OPD medicines, not a drug database.
 

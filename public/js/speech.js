@@ -1,4 +1,4 @@
-// VaaniScribe: thin wrappers over the browser's Web Speech API.
+// ClinVox: thin wrappers over the browser's Web Speech API.
 // Speech recognition: Chrome and Edge (the browser's speech service may process audio in the cloud).
 // Speech synthesis (read-back): runs locally in every modern browser.
 
