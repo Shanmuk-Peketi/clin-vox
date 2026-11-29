@@ -51,7 +51,7 @@ export const FREQUENCIES = [
   'at bedtime', 'once weekly', 'as needed (SOS)', 'after every episode', 'once (stat)',
 ];
 
-export const UNITS = ['mg', 'mcg', 'g', 'ml', 'IU', 'sachet', 'tablet'];
+export const UNITS = ['mg', 'mcg', 'g', 'ml', 'IU', 'sachet', 'tablet', 'puffs'];
 
 export function findFormularyEntry(name) {
   if (!name) return null;
@@ -78,6 +78,7 @@ export function normalizeUnit(u) {
   if (/^(iu|units?)$/.test(s)) return 'IU';
   if (/^sachets?$/.test(s)) return 'sachet';
   if (/^(tablets?|tabs?)$/.test(s)) return 'tablet';
+  if (/^puffs?$/.test(s)) return 'puffs';
   return s;
 }
 

@@ -1,5 +1,5 @@
 // ClinVox: app shell. Views: home → capture (speak) → review (check, voice commands) → prescription.
-import { parseTranscript, parseCommand, mergeRecords } from './parser.js';
+import { parseTranscript, parseCommand, mergeRecords, normalizeText, findMedicationMentions, parseMedAttributes } from './parser.js';
 import {
   validateRecord, buildReadBack, buildRxText, sanitizeRecord, applyUnitAssumptions, applyRecordPatch, shiftFieldPaths,
   FREQUENCIES, UNITS, formatDose, formatFrequency, formatDuration, formatDays, formatDate, addDays,
@@ -512,7 +512,7 @@ async function startConsult(appt) {
   d.notes = appt.notes ? `Nurse: ${appt.notes}` : '';
   state.draft = {
     ...d, id: newId(), kind: 'consult', appointmentId: appt.id, token: appt.token,
-    transcript: '', language: appt.language || state.language, source: 'rules', createdAt: Date.now(), status: 'draft',
+    transcript: '', language: state.language, intakeLanguage: appt.language || '', source: 'rules', createdAt: Date.now(), status: 'draft',
   };
   state.flow = 'consult';
   state.appendMode = false;
@@ -626,8 +626,9 @@ function startListening() {
     continuous: true,
     processLocally: speechMode() === 'local',
     onStart: () => { state.listening = true; updateMicUI(); },
-    onInterim: (t) => { const el = $('#interim'); if (el) el.textContent = t; },
+    onInterim: (t) => { state.pendingInterim = t || ''; const el = $('#interim'); if (el) el.textContent = t; },
     onFinal: (t) => {
+      state.pendingInterim = '';
       const ta = $('#transcript');
       const next = `${(ta ? ta.value : state.transcript).trim()} ${t.trim()}`.trim();
       state.transcript = next;
@@ -637,6 +638,15 @@ function startListening() {
     },
     onEnd: () => {
       const manual = state.stopRequested;
+      // Words still "in progress" when the mic was stopped are kept, not lost.
+      if (state.pendingInterim) {
+        const ta = $('#transcript');
+        state.transcript = `${(ta ? ta.value : state.transcript).trim()} ${state.pendingInterim.trim()}`.trim();
+        if (ta) ta.value = state.transcript;
+        state.pendingInterim = '';
+        const el = $('#interim');
+        if (el) el.textContent = '';
+      }
       state.listening = false;
       state.listener = null;
       state.stopRequested = false;
@@ -734,8 +744,10 @@ function medRow(m, i) {
   const units = ['', ...UNITS];
   if (m.unit && !units.includes(m.unit)) units.push(m.unit);
   const spoken = m.spoken && m.spoken.toLowerCase() !== String(m.drug).toLowerCase() ? `<small class="said-as">said “${esc(m.spoken)}”</small>` : '';
-  return `<div class="med-card">
+  const focus = focusIndex(state.draft) === i;
+  return `<div class="med-card${focus ? ' is-focus' : ''}" data-med-card="${i}">
       <span class="med-num" aria-hidden="true">${i + 1}</span>
+      <button type="button" class="mic-btn med-mic" data-mic="med:${i}" aria-label="Speak the details of ${esc(m.drug || `medicine ${i + 1}`)}" title="Speak this medicine: dose, how often, how long, instructions">🎙</button>
       <div class="med-grid">
         <label class="f">Medicine<input class="w-drug" data-path="medications.${i}.drug" value="${esc(m.drug)}" placeholder="Medicine name">${spoken}</label>
         <div class="f"><span>Strength</span><div class="inline nowrap">
@@ -752,6 +764,117 @@ function medRow(m, i) {
       </div>
       <button type="button" class="icon-btn med-remove" data-remove-med="${i}" aria-label="Remove ${esc(m.drug || 'medicine')}">✕</button>
     </div>`;
+}
+
+const micBtn = (target, label) => (micAvailable()
+  ? `<button type="button" class="mic-btn" data-mic="${target}" aria-label="${esc(label)}" title="${esc(label)}">🎙</button>` : '');
+
+/** The medicine being worked on: the last one added, named or tapped. Details said alone go here. */
+function focusIndex(d) {
+  if (!d || !d.medications?.length) return -1;
+  return Number.isInteger(d.focusMed) && d.medications[d.focusMed] ? d.focusMed : d.medications.length - 1;
+}
+function setFocus(i) {
+  const d = state.draft;
+  if (!d || !d.medications[i]) return;
+  d.focusMed = i;
+  $$('[data-med-card]').forEach((c) => c.classList.toggle('is-focus', Number(c.dataset.medCard) === i));
+}
+
+// Apply medicine details (only the ones that were said) to medicine i.
+function applyMedAttrs(i, a) {
+  const d = state.draft;
+  const m = d.medications[i];
+  if (!m) return '';
+  if (a.strength != null) { m.strength = a.strength; if (a.unit) { m.unit = a.unit; m.unitAssumed = false; } }
+  if (a.frequency) m.frequency = a.frequency;
+  if (a.asNeeded) { m.asNeeded = true; if (!m.frequency && !a.frequency) m.frequency = 'as needed (SOS)'; }
+  if (a.durationDays != null) { m.durationDays = a.durationDays; m.ongoing = false; }
+  if (a.ongoing) { m.ongoing = true; m.durationDays = null; }
+  if (a.instructions) {
+    const parts = (m.instructions ? m.instructions.split(', ') : []);
+    for (const x of a.instructions.split(', ')) if (!parts.includes(x)) parts.push(x);
+    m.instructions = parts.join(', ');
+  }
+  if (a.strength != null && !a.unit) applyUnitAssumptions(d);
+  setFocus(i);
+  return `${m.drug || `Medicine ${i + 1}`}: ${medLine(m)}`;
+}
+
+// ---------- speaking into one field (the 🎙 buttons in the form) ----------
+// The target is explicit, so nothing is guessed: any language, no command words needed.
+const FIELD_NAMES = { diagnosis: 'Diagnosis', advice: 'Advice', notes: 'Notes', findings: 'Vitals', complaints: 'Complaints' };
+function fieldDictation(target, btn) {
+  if (state.field?.listener) { state.field.listener.stop(); return; } // tap again = done
+  if (!micAvailable() || !state.draft) return;
+  stopCommandListening();
+  stopSpeaking();
+  const name = target.startsWith('med:') ? (state.draft.medications[Number(target.slice(4))]?.drug || 'Medicine') : FIELD_NAMES[target];
+  if (target.startsWith('med:')) setFocus(Number(target.slice(4)));
+  let heard = '';
+  let interim = '';
+  let silence;
+  const stopAfter = (ms) => { clearTimeout(silence); silence = setTimeout(() => listener.stop(), ms); };
+  const listener = new Listener({
+    lang: state.language,
+    processLocally: speechMode() === 'local',
+    continuous: true,
+    onStart: () => { setCommandStatus(`🎙 ${name}: speak now, tap 🎙 again when done`); btn?.classList.add('is-on'); stopAfter(15000); },
+    onInterim: (t) => { interim = t || ''; if (t) { setCommandStatus(`🎙 ${name}: “${`${heard} ${interim}`.trim()}”`); stopAfter(3500); } },
+    onFinal: (t) => { heard = `${heard} ${t}`.trim(); interim = ''; setCommandStatus(`🎙 ${name}: “${heard}”`); stopAfter(3000); },
+    onEnd: () => {
+      clearTimeout(silence);
+      state.field = null;
+      $$('.mic-btn.is-on').forEach((b) => b.classList.remove('is-on'));
+      const text = `${heard} ${interim}`.trim();
+      if (!text) { setCommandStatus(`Nothing heard for ${name}.`); return; }
+      const reply = applyFieldSpeech(target, text);
+      if (reply == null) { setCommandStatus(`Not understood for ${name}: “${text}”`); return; }
+      renderReview();
+      setCommandStatus(`✓ ${reply}`);
+      persistDraft();
+    },
+    onError: (code) => { if (code !== 'no-speech' && code !== 'aborted') toast(speechErrorMessage(code), 'warn'); },
+  });
+  state.field = { listener };
+  if (!listener.start()) { state.field = null; toast('Could not start the microphone.', 'warn'); }
+}
+
+function applyFieldSpeech(target, raw) {
+  const d = state.draft;
+  const own = raw.trim();
+  if (target === 'advice') { d.advice.push(own.charAt(0).toUpperCase() + own.slice(1)); return `Advice: ${own}`; }
+  if (target === 'notes') { d.notes = d.notes ? `${d.notes}\n${own}` : own; return `Note: ${own}`; }
+  if (target === 'diagnosis') {
+    const dx = parseTranscript(`diagnosis ${normalizeText(own)}`, { expectName: false }).diagnosis || own;
+    d.diagnosis = dx;
+    return `Diagnosis: ${dx}`;
+  }
+  if (target === 'findings' || target === 'complaints') {
+    const extra = parseTranscript(own, { expectName: false });
+    const add = { ...extra, medications: [], diagnosis: '', advice: [], followUpDays: null, patient: {} };
+    if (target === 'findings') add.complaints = []; else add.findings = [];
+    const got = target === 'findings' ? extra.findings : extra.complaints.map((c) => c.symptom);
+    if (!got.length) {
+      if (target !== 'findings') return null;
+      d.findings = [...d.findings, own]; // a vital the parser does not know: keep the words
+      return `Vitals: ${own}`;
+    }
+    const merged = mergeRecords(d, add);
+    if (target === 'findings') d.findings = merged.findings; else d.complaints = merged.complaints;
+    return `${FIELD_NAMES[target]}: ${got.join(', ')}`;
+  }
+  if (target.startsWith('med:')) {
+    const i = Number(target.slice(4));
+    const m = d.medications[i];
+    if (!m) return null;
+    const named = parseTranscript(own, { expectName: false }).medications[0];
+    if (named && (!m.drug || named.drug.toLowerCase() !== m.drug.toLowerCase())) { m.drug = named.drug; m.spoken = named.spoken; }
+    const a = parseMedAttributes(own);
+    if (!Object.keys(a).length && !named) return null;
+    return applyMedAttrs(i, a);
+  }
+  return null;
 }
 
 function renderReview() {
@@ -779,8 +902,8 @@ function renderReview() {
       ${h.suggestions.length > 1 ? '<button type="button" class="chip chip-btn chip-strong" data-suggest="all">➕ Same as last time</button>' : ''}
     </div>` : '';
   const commands = intake
-    ? ['“Send” (to the doctor)', '“Read back”', '“Note: allergic to penicillin”', '“Discard”']
-    : ['“Save” · “Send to nurse”', '“Same as last time”', '“Amoxicillin for 5 days”', '“Change Paracetamol to 500 mg”', '“Add Cetirizine 10 mg at night for 5 days”', '“Remove Cetirizine”', '“Note: recheck BP next visit”', '“Review in 1 week”', '“Read back” · “Discard”'];
+    ? ['Vitals: “BP 120 by 80”, “temperature 101”, “weight 60 kg”', 'Complaints: “cough for 3 days”', '“Note: allergic to penicillin”', '“Send” (to the doctor) · “Read back” · “Discard”', 'Say several things at once, then “send”']
+    : ['Say the whole prescription, then “save”', '“Save” · “Send to nurse”', '“Same as last time”', '“Diagnosis viral fever” · “BP 120 by 80”', '“Amoxicillin for 5 days”', '“Change Paracetamol to 500 mg”', '“Add Cetirizine 10 mg at night for 5 days”', '“Remove Cetirizine”', '“Note: recheck BP next visit”', '“Review in 1 week”', '“Read back” · “Discard”'];
   $('#view-review').innerHTML = `
     <div class="review-head">
       <div>${head}</div>
@@ -817,15 +940,15 @@ function renderReview() {
           </div>
         </fieldset>
         <fieldset>
-          <legend>Complaints</legend>
+          <legend>Complaints ${micBtn('complaints', 'Speak complaints, e.g. cough for 3 days')}</legend>
           ${d.complaints.map(complaintRow).join('')}
           <button type="button" class="btn btn-ghost btn-sm" data-add="complaint">+ Add complaint</button>
         </fieldset>
         <fieldset>
           <legend>${intake ? 'Vitals' : 'Vitals, findings and diagnosis'}</legend>
           <div class="row">
-            <label class="f f-grow">${intake ? 'Vitals' : 'Vitals and findings'}<input data-path="findingsText" value="${esc(d.findings.join(', '))}" placeholder="e.g. BP 130/80 mmHg, Temperature 101°F, Pulse 92/min, Weight 68 kg"></label>
-            ${intake ? '' : `<label class="f f-grow">Diagnosis<input data-path="diagnosis" value="${esc(d.diagnosis)}" placeholder="Optional"></label>`}
+            <label class="f f-grow"><span class="lbl">${intake ? 'Vitals' : 'Vitals and findings'} ${micBtn('findings', 'Speak vitals, e.g. BP 120 by 80, temperature 101')}</span><input data-path="findingsText" value="${esc(d.findings.join(', '))}" placeholder="e.g. BP 130/80 mmHg, Temperature 101°F, Pulse 92/min, Weight 68 kg"></label>
+            ${intake ? '' : `<label class="f f-grow"><span class="lbl">Diagnosis ${micBtn('diagnosis', 'Speak the diagnosis')}</span><input data-path="diagnosis" value="${esc(d.diagnosis)}" placeholder="Optional"></label>`}
           </div>
         </fieldset>
         ${intake ? '' : `
@@ -838,20 +961,23 @@ function renderReview() {
         <fieldset>
           <legend>Advice and follow-up</legend>
           <div class="row">
-            <label class="f f-grow">Advice<textarea data-path="adviceText" rows="2" placeholder="One item per line">${esc(d.advice.join('\n'))}</textarea></label>
+            <label class="f f-grow"><span class="lbl">Advice ${micBtn('advice', 'Speak advice for the patient (kept in your words)')}</span><textarea data-path="adviceText" rows="2" placeholder="One item per line">${esc(d.advice.join('\n'))}</textarea></label>
             <label class="f f-follow">Review in (days)<input data-path="followUpDays" type="number" min="0" value="${d.followUpDays ?? ''}"><small id="followup-date" class="muted">${followUpLabel(d)}</small></label>
           </div>
         </fieldset>`}
         <fieldset>
-          <legend>${intake ? 'Nurse notes' : 'Notes'} <span class="muted small">(${intake ? 'shown to the doctor' : 'for the clinic record, not printed'})</span></legend>
+          <legend>${intake ? 'Nurse notes' : 'Notes'} ${micBtn('notes', 'Speak a note (kept in your words)')} <span class="muted small">(${intake ? 'shown to the doctor' : 'for the clinic record, not printed'})</span></legend>
           <textarea data-path="notes" rows="2" placeholder="${intake ? 'e.g. Allergic to penicillin. Came with a relative.' : 'e.g. Recheck BP next visit. Counselled on diet.'}">${esc(d.notes)}</textarea>
         </fieldset>
       </form>
     </div>
     <div class="review-actions">
-      <span id="cmd-status" class="cmd-status" aria-live="polite"></span>
+      <div class="voice-bar">
+        <select id="rv-lang" aria-label="Language you will speak">${LANGS.map((l) => `<option value="${l.code}" ${l.code === state.language ? 'selected' : ''}>${l.label}</option>`).join('')}</select>
+        <button class="btn btn-voice" id="btn-voicecmd" type="button" aria-pressed="false" ${sr ? '' : 'disabled title="Needs Chrome or Edge"'}>🎙 Speak</button>
+        <span id="cmd-status" class="cmd-status" aria-live="polite">${sr ? 'Tap Speak (or hold Space): add, change, or say “save”.' : ''}</span>
+      </div>
       <button class="btn" id="btn-readback" type="button" ${synthesisSupported() ? '' : 'disabled'}>🔊 Read back</button>
-      <button class="btn" id="btn-voicecmd" type="button" ${sr ? '' : 'disabled title="Needs Chrome or Edge"'}>🎙 Voice command</button>
       <button class="btn btn-danger-ghost" id="btn-discard" type="button">Discard</button>
       ${intake
         ? '<button class="btn btn-success" id="btn-confirm" type="button">📨 Send to doctor</button>'
@@ -935,10 +1061,18 @@ function bindReview() {
   form.addEventListener('input', onFieldInput);
   form.addEventListener('change', onFieldInput);
   form.addEventListener('submit', (e) => e.preventDefault());
+  form.addEventListener('focusin', (e) => {
+    const card = e.target.closest('[data-med-card]');
+    if (card) setFocus(Number(card.dataset.medCard));
+  });
   form.addEventListener('click', (e) => {
+    const mic = e.target.closest('[data-mic]');
+    if (mic) { e.preventDefault(); fieldDictation(mic.dataset.mic, mic); return; }
+    const card = e.target.closest('[data-med-card]');
+    if (card && !e.target.closest('[data-remove-med]')) setFocus(Number(card.dataset.medCard));
     const add = e.target.closest('[data-add]');
     if (add) {
-      if (add.dataset.add === 'med') state.draft.medications.push(blankMedication());
+      if (add.dataset.add === 'med') { state.draft.medications.push(blankMedication()); state.draft.focusMed = state.draft.medications.length - 1; }
       else state.draft.complaints.push({ symptom: '', durationDays: null });
       renderReview();
       const sel = add.dataset.add === 'med' ? '.w-drug' : '.complaint-row input';
@@ -947,7 +1081,7 @@ function bindReview() {
       return;
     }
     const rm = e.target.closest('[data-remove-med]');
-    if (rm) { removeItem('medications', Number(rm.dataset.removeMed)); renderReview(); return; }
+    if (rm) { removeItem('medications', Number(rm.dataset.removeMed)); state.draft.focusMed = null; renderReview(); return; }
     const rc = e.target.closest('[data-remove-complaint]');
     if (rc) { removeItem('complaints', Number(rc.dataset.removeComplaint)); renderReview(); }
   });
@@ -955,7 +1089,12 @@ function bindReview() {
   if (back) back.onclick = () => { state.appendMode = false; state.flow = state.draft.kind === 'intake' ? 'intake' : 'consult'; state.transcript = state.draft.transcript; show('capture'); };
   $('#btn-addmore').onclick = () => { stopSpeaking(); state.appendMode = true; state.transcript = ''; show('capture'); };
   $('#btn-readback').onclick = readBack;
-  $('#btn-voicecmd').onclick = () => (state.command.active ? stopCommandListening() : listenForCommand());
+  $('#btn-voicecmd').onclick = onSpeakButton;
+  $('#rv-lang').onchange = (e) => {
+    state.language = e.target.value;
+    refreshSpeechStatus();
+    if (state.command.listener) { stopCommandListening(); listenForCommand(); }
+  };
   $('#btn-discard').onclick = () => requestDiscard(false);
   $('#btn-confirm').onclick = () => confirmDraft(false);
   const printBtn = $('#btn-confirm-print');
@@ -1037,7 +1176,11 @@ function setCommandStatus(text) {
 
 function updateCommandButton() {
   const b = $('#btn-voicecmd');
-  if (b && micAvailable()) b.textContent = state.command.active ? '■ Stop listening' : '🎙 Voice command';
+  if (!b || !micAvailable()) return;
+  const on = Boolean(state.command.listener);
+  b.textContent = !on ? '🎙 Speak' : heardSoFar() ? '■ Done' : '🎙 Listening…';
+  b.classList.toggle('is-on', on);
+  b.setAttribute('aria-pressed', String(on));
 }
 
 function buildIntakeReadBack(d) {
@@ -1069,36 +1212,69 @@ function maybeListenAgain() {
   if (state.view === 'review' && state.draft && state.settings.listenAfterReadBack && micAvailable()) listenForCommand();
 }
 
-function listenForCommand() {
-  if (!state.draft || state.command.active || !micAvailable()) return;
+// The Speak button. After the read-back (and after each reply) the app may already be listening on
+// its own. Pressing the button then must NOT stop it: the doctor is pressing to talk. It only acts as
+// "Done" once words have been heard.
+function onSpeakButton() {
+  if (!state.command.listener) { listenForCommand({ manual: true }); return; }
+  if (heardSoFar()) { finishCommandListening(); return; }
+  state.command.manual = true;
+  state.command.keepListening?.();
+  setCommandStatus('🎙 Listening… speak now');
+  updateCommandButton();
+}
+
+const heardSoFar = () => `${state.command.heard || ''} ${state.command.interim || ''}`.trim();
+
+function listenForCommand({ manual = false } = {}) {
+  if (!state.draft || state.command.listener || !micAvailable()) return;
   stopSpeaking();
   state.command.heard = '';
-  // Doctors pause mid-command ("add cetirizine … 10 mg … at night"). Keep listening until about
-  // 2 seconds of silence after the last word, instead of stopping at the first pause.
+  state.command.interim = '';
+  state.command.manual = manual;
+  // Works like the first page: tap Speak, talk (pauses are fine), tap Done. It also finishes by
+  // itself after a few seconds of silence, so hands-free use after the read-back still works.
   let silence;
   const stopAfter = (ms) => { clearTimeout(silence); silence = setTimeout(() => listener.stop(), ms); };
+  state.command.keepListening = () => stopAfter(15000);
+  const show = () => { setCommandStatus(`🎙 “${heardSoFar()}”`); updateCommandButton(); };
   const listener = new Listener({
-    // Commands can be said in the dictation language: "कन्फर्म", "అమోక్సిసిలిన్ ఐదు రోజులు".
-    lang: state.draft.language || state.language,
+    lang: state.language,
     processLocally: speechMode() === 'local',
     continuous: true,
-    onStart: () => { state.command.active = true; setCommandStatus('🎙 Listening for a command…'); updateCommandButton(); stopAfter(10000); },
-    onInterim: (t) => { if (t) { setCommandStatus(`🎙 “${`${state.command.heard} ${t}`.trim()}”`); stopAfter(2500); } },
-    onFinal: (t) => { state.command.heard = `${state.command.heard} ${t}`.trim(); setCommandStatus(`🎙 “${state.command.heard}”`); stopAfter(1800); },
+    onStart: () => {
+      state.command.active = true;
+      setCommandStatus(state.command.manual ? '🎙 Listening… speak now' : '🎙 Listening for a command: just speak');
+      updateCommandButton();
+      stopAfter(state.command.manual ? 15000 : 10000);
+    },
+    onInterim: (t) => { state.command.interim = t || ''; if (t) { show(); stopAfter(3500); } },
+    onFinal: (t) => { state.command.heard = `${state.command.heard} ${t}`.trim(); state.command.interim = ''; show(); stopAfter(3000); },
     onEnd: () => {
       clearTimeout(silence);
+      const manualSession = state.command.manual;
       state.command.active = false;
       state.command.listener = null;
-      updateCommandButton();
-      const heard = state.command.heard;
+      state.command.keepListening = null;
+      state.command.manual = false;
+      // Words still "in progress" when the doctor tapped Done are kept, not lost.
+      const heard = heardSoFar();
       state.command.heard = '';
-      if (heard) handleCommand(heard);
-      else setCommandStatus('');
+      state.command.interim = '';
+      updateCommandButton();
+      if (heard) handleVoiceInput(heard);
+      else setCommandStatus(manualSession ? 'Nothing heard. Tap Speak and try again.' : 'Tap Speak (or hold Space) to give a command.');
     },
     onError: (code) => { if (code !== 'no-speech' && code !== 'aborted') toast(speechErrorMessage(code), 'warn'); },
   });
   state.command.listener = listener;
-  if (!listener.start()) { state.command.active = false; updateCommandButton(); }
+  updateCommandButton();
+  if (!listener.start()) { state.command.listener = null; state.command.active = false; updateCommandButton(); }
+}
+
+// Tap "Done": stop listening and act on what was said.
+function finishCommandListening() {
+  state.command.listener?.stop();
 }
 
 function stopCommandListening() {
@@ -1111,14 +1287,91 @@ function stopCommandListening() {
   updateCommandButton();
 }
 
-function handleCommand(text) {
+// "… and save" / "… send" at the end: apply everything said, then save (doctor) or send (nurse).
+const SAVE_TAIL = /^(.*?)[\s,.;]*(?:\b(?:and|then|aur|phir|mariyu|inka|tarvata)\s+)?\b(save and print|confirm and print|print|save(?: it)?|confirm|send(?: (?:it|to (?:the )?(?:doctor|nurse)))?)(?:\s+(?:karo|kar do|karein|kijiye|kar dijiye|do|cheyyandi|cheyandi|cheyi|chey|cheyyi))?[\s.!]*$/;
+const SPEAK_FIRST = new Set(['notConfirm', 'note', 'advice', 'setName', 'discard', 'readback', 'repeatLast']);
+
+/**
+ * Everything said on the review screen. A single instruction is a command ("remove Amoxicillin").
+ * Several instructions in one go ("add cetirizine 10 mg at night for 5 days, paracetamol for 3 days,
+ * BP 120 by 80, review after 5 days and save") are read like dictation and merged, then saved.
+ */
+function handleVoiceInput(raw) {
   const d = state.draft;
   if (!d) return;
-  const cmd = parseCommand(text, d);
+  const n = normalizeText(raw).toLowerCase();
+  const first = parseCommand(n, d);
+  if (first.type === 'confirm' || SPEAK_FIRST.has(first.type) && !(first.type === 'readback' && n.split(' ').length > 4)) {
+    // A plain "save" / "confirm", or a command that must see the whole sentence (notes keep the original words).
+    if (!(first.type === 'confirm' && SAVE_TAIL.test(n) && n.match(SAVE_TAIL)[1].trim())) { handleCommand(raw); return; }
+  }
+  const tail = n.match(SAVE_TAIL);
+  const body = (tail ? tail[1] : n).trim().replace(/^(?:ok|okay|so)\s+/, '');
+  const save = Boolean(tail);
+  const print = Boolean(tail && /print/.test(tail[2]));
+  let reply = '';
+  if (body) {
+    // Several things in one breath, even without "and" ("diagnosis viral fever review after 3 days"):
+    // read it like dictation so nothing is dropped. One thing alone stays a command ("remove X").
+    const parsed = parseTranscript(body, { expectName: false });
+    const kinds = [parsed.diagnosis, parsed.complaints.length, parsed.findings.length, parsed.advice.length, parsed.followUpDays != null, parsed.medications.length].filter(Boolean).length;
+    const mentions = findMedicationMentions(body).length;
+    // Only details of one medicine ("twice a day and after food"): they go to the current medicine.
+    const onlyDetails = mentions === 0 && kinds === 0 && Object.keys(parseMedAttributes(body)).length > 0;
+    const several = !onlyDetails && (mentions > 1 || kinds >= 2 || /[,;]|\b(?:and|aur|mariyu|also|then|phir)\b/.test(body));
+    const cmd = several ? { type: 'unknown' } : parseCommand(body, d);
+    if (cmd.type === 'confirm' || (SPEAK_FIRST.has(cmd.type) && !save)) { handleCommand(body); return; }
+    reply = handleCommand(body, { quiet: true, cmd });
+    if (reply == null) {
+      if (!save) return; // "not understood" was already shown
+      setCommandStatus(`Not understood: “${raw}”. Nothing saved.`);
+      speak("Sorry, I didn't catch that. Nothing was saved.", { onEnd: maybeListenAgain });
+      return;
+    }
+  }
+  if (save) {
+    if (reply) setCommandStatus(`✓ ${reply}`);
+    confirmDraft(true, { print });
+    return;
+  }
+  const v = validateDraft(d);
+  speak(`${reply}. ${v.ok ? (d.kind === 'intake' ? 'Say Send to send to the doctor.' : 'Say Save to send it to the nurse.') : v.blocking[0].ask}`, { onEnd: maybeListenAgain });
+}
+
+/** Apply one command. Returns what was done (for the status line), or null if nothing was understood. */
+function handleCommand(text, { quiet = false, cmd: given } = {}) {
+  const d = state.draft;
+  if (!d) return null;
+  let cmd = given || parseCommand(text, d);
+  // Details said without a medicine name go to the current medicine (not "the first one missing it").
+  if (cmd.implicit) {
+    const attrs = cmd.type === 'setDuration' ? { durationDays: cmd.days } : { frequency: cmd.frequency, ...(cmd.asNeeded ? { asNeeded: true } : {}) };
+    cmd = { type: 'setAttrs', index: focusIndex(d), attrs };
+  }
+  if (Number.isInteger(cmd.index) && cmd.index >= 0 && cmd.type !== 'removeMed') d.focusMed = cmd.index;
+  const say = (msg, opts) => { if (!quiet) speak(msg, opts); };
   setCommandStatus(`Heard: “${text}”`);
   let reply = '';
   switch (cmd.type) {
-    case 'confirm': confirmDraft(true, { print: Boolean(cmd.print) }); return;
+    case 'confirm': confirmDraft(true, { print: Boolean(cmd.print) }); return '';
+    case 'advice': {
+      // Keep the doctor's own words, in their language, for the patient.
+      const own = text.replace(/^\s*(?:(?:give|add)\s+)?(?:advice|advise[sd]?|salaha|salah|suggestion|सलाह|సలహా)\s*(?:is|that|:|-)?\s*/i, '').trim() || cmd.text;
+      d.advice.push(own.charAt(0).toUpperCase() + own.slice(1));
+      reply = `Advice: ${own}`;
+      break;
+    }
+    case 'setAttrs': {
+      if (d.kind === 'intake') return handleCommand(text, { quiet, cmd: { type: 'unknown' } });
+      const i = cmd.index >= 0 ? cmd.index : focusIndex(d);
+      if (i < 0) {
+        setCommandStatus('Say the medicine name first, e.g. “add Paracetamol”.');
+        say('Which medicine? Say the medicine name first.', { onEnd: maybeListenAgain });
+        return quiet ? null : '';
+      }
+      reply = applyMedAttrs(i, cmd.attrs);
+      break;
+    }
     case 'note': {
       // Keep the doctor's own words (and script) for the note, not the romanized form.
       const own = text.replace(/^\s*(?:add\s+)?(?:a\s+)?(?:notes?|नोट|నోట్)\s*(?:that|:|-)?\s*/i, '').trim() || cmd.text;
@@ -1131,18 +1384,18 @@ function handleCommand(text) {
       const h = patientHistory(d.patient, state.visits, state.appointments, { excludeAppointmentId: d.appointmentId, excludeVisitId: d.editingId, current: d });
       if (!h.suggestions.length) {
         setCommandStatus('No earlier prescription to repeat.');
-        speak(h.prescriptions.length ? 'All medicines from the last prescription are already added.' : 'There is no earlier prescription for this patient.', { onEnd: maybeListenAgain });
-        return;
+        say(h.prescriptions.length ? 'All medicines from the last prescription are already added.' : 'There is no earlier prescription for this patient.', { onEnd: maybeListenAgain });
+        return '';
       }
       reply = addSuggestions(h.suggestions);
       break;
     }
     case 'notConfirm':
       setCommandStatus('Okay, not saving.');
-      speak('Okay, not saving.', { onEnd: maybeListenAgain });
-      return;
-    case 'discard': requestDiscard(true); return;
-    case 'readback': readBack(); return;
+      say('Okay, not saving.', { onEnd: maybeListenAgain });
+      return '';
+    case 'discard': requestDiscard(true); return '';
+    case 'readback': readBack(); return '';
     case 'updateMed': {
       // The doctor re-stated a medicine already on the record with new details.
       const m = d.medications[cmd.index];
@@ -1191,20 +1444,21 @@ function handleCommand(text) {
     }
     case 'followUp': clearUnclear('followUpDays'); d.followUpDays = cmd.days; reply = `Review in ${formatDays(cmd.days)}`; break;
     case 'addMeds': {
-      if (d.kind === 'intake') { reply = 'Medicines are added by the doctor'; break; }
+      if (d.kind === 'intake') { cmd = { type: 'unknown' }; return handleCommand(text, { quiet, cmd }); } // intake: read it as intake data
       // A medicine that is already on the record is updated, not added twice.
       const done = [];
       for (const n of cmd.meds) {
         const m = d.medications.find((x) => x.drug.toLowerCase() === n.drug.toLowerCase());
-        if (!m) { d.medications.push(n); done.push(`Added ${n.drug}`); continue; }
+        if (!m) { d.medications.push(n); d.focusMed = d.medications.length - 1; done.push(`Added ${n.drug}`); continue; }
         for (const [k, v] of Object.entries(n)) if (v !== null && v !== '' && v !== false && k !== 'spoken') m[k] = v;
+        d.focusMed = d.medications.indexOf(m);
         done.push(`${m.drug} updated`);
       }
       reply = done.join(', ');
       break;
     }
     case 'setName': d.patient.name = cmd.name; reply = `Name: ${cmd.name}`; break;
-    case 'removeMed': { const m = removeItem('medications', cmd.index); reply = `Removed ${m.drug}`; break; }
+    case 'removeMed': { const m = removeItem('medications', cmd.index); d.focusMed = null; reply = `Removed ${m.drug}`; break; }
     default: {
       // Not a fixed command: read it like dictation ("BP 120 by 80", "temperature 101",
       // "diagnosis viral fever", "advice drink water", "cough for 3 days") and merge what it finds.
@@ -1219,15 +1473,22 @@ function handleCommand(text) {
       if (found.length) {
         const merged = mergeRecords(d, extra);
         Object.assign(d, { ...merged, patient: { ...merged.patient } });
+        const lastMed = extra.medications.at(-1);
+        if (lastMed) d.focusMed = d.medications.findIndex((x) => x.drug.toLowerCase() === lastMed.drug.toLowerCase());
         reply = `Updated: ${found.join(', ')}`;
         break;
       }
-      if (state.config.llmEnabled && d.kind !== 'intake') commandWithAI(text, d);
-      else commandNotUnderstood(text);
-      return;
+      // Still not understood: the AI model may interpret it (asynchronously, edits only).
+      // In a multi-instruction utterance ("… and save") we never save on a guess.
+      if (quiet) { setCommandStatus(`Not understood: “${text}”`); return null; }
+      if (state.config.llmEnabled && d.kind !== 'intake') { commandWithAI(text, d); return ''; }
+      commandNotUnderstood(text);
+      return null;
     }
   }
+  if (quiet) { renderReview(); setCommandStatus(`✓ ${reply}`); return reply; }
   afterCommand(reply);
+  return reply;
 }
 
 function afterCommand(reply) {
@@ -1236,6 +1497,7 @@ function afterCommand(reply) {
   setCommandStatus(`✓ ${reply}`);
   const v = validateDraft(d);
   speak(`${reply}. ${v.ok ? (d.kind === 'intake' ? 'Say Send to send to the doctor.' : 'Say Save to send it to the nurse.') : v.blocking[0].ask}`, { onEnd: maybeListenAgain });
+  return reply;
 }
 
 function commandNotUnderstood(text) {
@@ -1615,18 +1877,18 @@ function bindGlobal() {
   };
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') { stopSpeaking(); stopListening(true); stopCommandListening(); }
-    if (e.code !== 'Space' || e.repeat || state.view !== 'capture') return;
+    if (e.code !== 'Space' || e.repeat || (state.view !== 'capture' && state.view !== 'review')) return;
     const tag = (e.target.tagName || '').toLowerCase();
-    if (['textarea', 'input', 'select'].includes(tag) || e.target.isContentEditable || $('#dlg-settings').open) return;
+    if (['textarea', 'input', 'select', 'button'].includes(tag) || e.target.isContentEditable || $('#dlg-settings').open) return;
     e.preventDefault();
     state.spaceHeld = true;
-    startListening();
+    if (state.view === 'review') listenForCommand(); else startListening();
   });
   document.addEventListener('keyup', (e) => {
     if (e.code !== 'Space' || !state.spaceHeld) return;
     e.preventDefault();
     state.spaceHeld = false;
-    stopListening();
+    if (state.view === 'review') finishCommandListening(); else stopListening();
   });
   if (synthesisSupported()) window.speechSynthesis.getVoices(); // warm up the voice list
 }
