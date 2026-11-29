@@ -124,7 +124,13 @@ const INSTR_RULES = [
   { re: /\b(?:after every (?:episode|loose (?:motion|stool)|vomit(?:ing)?|stool)|har (?:baar|dast|ulti) ke baad)\b/i, text: 'after every episode' },
 ];
 
-const DURATION_RE = new RegExp(`(?:\\b(?:for|x|into|till|upto|up to)\\s*)?(\\d+(?:\\.\\d+)?)\\s*(${TIME_UNITS})\\b`, 'i');
+// "Dolo 650 din mein 3 baar" (Hindi "3 times a day") and "Dolo 650 roju 3 sarlu / roju okasari" (Telugu
+// "daily"): the day word belongs to the frequency, so the number before it is the strength, never a duration.
+const NOT_PER_DAY = `(?!(?<=\\b(?:din|dino|dinon|days?))\\s+(?:mein|me|main|mai|mei)\\s+\\d+\\s*(?:${COUNT_UNITS})\\b)(?!(?<=\\broju)\\s+(?:\\d+\\s*(?:${COUNT_UNITS})|okk?a\\s*sari)\\b)`;
+// "not on an empty stomach", "khali pet nahi / mat lena", "parakadupuna vaddu": the opposite of "before food".
+// Read as "after food" and taken out first, so the "empty stomach" rule never turns it into "before food".
+const NOT_EMPTY_STOMACH_RE = /\b(?:not|never|don'?t|dont|avoid)\s+(?:(?:be|to|take|taken|taking|give|given|have|it|this|on|in|with|an?)\s+){0,5}(?:empty stomach|khali pet)\b|\b(?:empty stomach|khali pet|parakadupuna|khane se pehle)\s+(?:(?:par|pe|mein|me|lo)\s+)?(?:nahi|nahin|nai|mat|kaadu|kadu|vaddu|na\s+(?:lein|len|lena|le|dein|den|dena)|veyyakandi|veyakandi|teesukokandi|tisukokandi)\b/gi;
+const DURATION_RE = new RegExp(`(?:\\b(?:for|x|into|till|upto|up to)\\s*)?(\\d+(?:\\.\\d+)?)\\s*(${TIME_UNITS})\\b${NOT_PER_DAY}`, 'i');
 const DURATION_RE_G = new RegExp(DURATION_RE.source, 'gi');
 const COUNT_RE_G = new RegExp(`\\d+\\s*(?:${COUNT_UNITS})\\b`, 'gi');
 const ONGOING_RE = /\b(?:continue|continued|continuing|jaari|jari|ongoing|long[\s-]?term|life ?long|till next visit|until (?:next )?review|till review|regularly)\b/i;
@@ -348,6 +354,10 @@ export function parseMedication(entry, spoken, segment) {
   if (d) med.durationDays = Math.round(Number(d[1]) * unitToDays(d[2]));
   // An explicit duration wins over "continue": "continue for 30 days" is 30 days.
   if (ONGOING_RE.test(work) && med.durationDays == null) med.ongoing = true;
+  work = work.replace(NOT_EMPTY_STOMACH_RE, (all) => {
+    addInstruction(med, 'after food');
+    return ' '.repeat(all.length);
+  });
   for (const rule of INSTR_RULES) if (rule.re.test(work)) addInstruction(med, rule.text);
   if (med.instructions.includes('after every episode')) med.instructions = 'after every episode';
   const s = pickStrength(work);
@@ -443,6 +453,10 @@ const NON_DRUG_WORDS = new Set([
   'injection', 'prescribe', 'start', 'add', 'dose', 'then', 'also', 'daily', 'once', 'twice', 'with', 'review',
   'after', 'before', 'every', 'plus', 'change', 'make', 'continue', 'patient', 'sugar', 'level', 'levels',
   'fasting', 'random', 'weight', 'temperature', 'temp', 'pulse', 'blood', 'pressure', 'glucose', 'about', 'around',
+  // Self-correction and filler words said right before a new dose: "250 mg, I mean 500 mg", "500 kaadu 650 mg".
+  'mean', 'sorry', 'kaadu', 'kadu', 'nahi', 'nahin', 'actually', 'correction', 'rather', 'matlab', 'scratch', 'instead',
+  'wait', 'okay', 'please', 'that', 'this', 'than', 'only', 'each', 'total', 'maximum', 'upto', 'from',
+  'roju', 'rojuku', 'subah', 'morning', 'night', 'evening', 'raatri',
 ]);
 const UNKNOWN_DRUG_RE = /(?<![\w-])([a-z][a-z-]{3,})\s+(\d+(?:\.\d+)?)\s*(mg|mcg|gm|g|ml|iu)\b/gi;
 const OTHER_DRUG_PHRASE_RE = OTHER_DRUG_PHRASES.length
@@ -503,13 +517,13 @@ export function findMedicationMentions(text) {
   return result;
 }
 
-const MED_ATTR_TEST = /\d|\b(?:sos|prn|od|bd|bid|tds|tid|qid|hs|once|twice|thrice|daily|weekly|times|baar|sarlu|days?|weeks?|din|hafte|rojulu|after food|before food|khane|bhojanam|continue|jaari|jari|ongoing|no|nahi|nahin|kaadu|sorry|make it|stat|tablet|tab|cap|syrup|mg|ml|morning|night|episode|empty stomach|cheyyandi|karein|lena|lein)\b/i;
+const MED_ATTR_TEST = /\d|\b(?:sos|prn|od|bd|bid|tds|tid|qid|hs|once|twice|thrice|daily|weekly|times|baar|sarlu|days?|weeks?|din|hafte|rojulu|after food|before food|khane|bhojanam|continue|jaari|jari|ongoing|no|nahi|nahin|kaadu|sorry|make it|stat|tablet|tab|cap|syrup|mg|ml|morning|night|episode|empty stomach|khali pet|parakadupuna|cheyyandi|karein|lena|lein)\b/i;
 // A full stop ends a clause, except after a title such as "Mr." or "Dr.".
 const CLAUSE_SPLIT = /[;,]|(?<!\b(?:mr|mrs|ms|dr|smt|shri|sri))\.\s+(?=[A-Za-z])/i;
 
 // "no alcohol for 7 days", "7 din tak sharab nahi", "avoid sun for 14 days": advice said between
 // medicine details. Taken out of the medicine so its numbers are never read as a dose or duration.
-const ADVICE_CLAUSE_RE = /\b(?:avoid|alcohol|sharab|sharaab|daaru|daru|madyam|smoking|cigarettes?|driving|sun ?light|sun|dhoop|spicy|oily|fried)\b/i;
+const ADVICE_CLAUSE_RE = /\b(?:avoid|alcohol|sharab|sharaab|daaru|daru|madyam|smoking|cigarettes?|driving|sun ?light|sun|dhoop|spicy|oily|fried|salt|namak|uppu|sweets?|mithai|teepi|junk|cold drinks?|tea|coffee|chai|ghee|non[\s-]?veg)\b/i;
 const DOSE_WORDS_RE = /\d\s*(?:mg|mcg|ml|gm|g|iu)\b|\b(?:stop|band|vaddu|aapandi|apandi)\b/i;
 const isAdviceClause = (c) => ADVICE_CLAUSE_RE.test(c) && !DOSE_WORDS_RE.test(c) && !FREQ_RULES.some((r) => r.re.test(c));
 
@@ -725,7 +739,7 @@ const KNOWN_DIAGNOSES = ['viral fever', 'viral infection', 'urti', 'upper respir
   'migraine', 'tension headache', 'vertigo', 'anaemia', 'anemia', 'hypothyroidism', 'dengue', 'typhoid', 'enteric fever', 'malaria',
   'conjunctivitis', 'dermatitis', 'fungal infection', 'scabies', 'osteoarthritis', 'low back pain', 'sprain'].join('|');
 const KNOWN_DIAGNOSIS_RE = new RegExp(`(?:^|[;,.])\\s*((?:(?:acute|chronic|mild|suspected|seasonal)\\s+)?(?:${KNOWN_DIAGNOSES}))\\s*(?=[;,.]|$)`, 'i');
-const ADVICE_HINT = /\b(?:drink|water|fluids?|rest|avoid|alcohol|sharab|sharaab|daaru|smoking|driving|sun|dhoop|stop|steam|gargles?|diet|exercise|walk|sleep|salt|oily|spicy|fried|paani|pani|aaram|parhez|neellu|vishranti|warm|plenty|light food|soft diet|monitor|check sugar|check bp)\b/i;
+const ADVICE_HINT = /\b(?:drink|water|fluids?|rest|avoid|alcohol|sharab|sharaab|daaru|smoking|driving|sun|dhoop|stop|steam|gargles?|diet|exercise|walk|sleep|salt|namak|uppu|sweets?|mithai|teepi|junk|cold drinks?|tea|coffee|chai|ghee|non[\s-]?veg|oily|spicy|fried|paani|pani|aaram|parhez|neellu|vishranti|warm|plenty|light food|soft diet|monitor|check sugar|check bp)\b/i;
 
 export function findFollowUp(text) {
   for (const re of FOLLOW_RES) {
@@ -740,10 +754,17 @@ const sentence = (s) => {
   return t ? t.charAt(0).toUpperCase() + t.slice(1) : '';
 };
 
-function mergeDuplicateMedications(meds) {
+// Two mentions of one medicine with different strengths or frequencies ("Paracetamol 650 mg SOS,
+// Paracetamol 500 mg TDS") are two orders: both are kept (validateRecord asks the doctor), never merged.
+function conflictingOrders(a, b) {
+  return (a.strength != null && b.strength != null && Number(a.strength) !== Number(b.strength))
+    || (!!a.frequency && !!b.frequency && a.frequency !== b.frequency);
+}
+
+function mergeDuplicateMedications(meds, { keepConflicts = false } = {}) {
   const out = [];
   for (const m of meds) {
-    const existing = out.find((x) => x.drug.toLowerCase() === m.drug.toLowerCase());
+    const existing = out.find((x) => x.drug.toLowerCase() === m.drug.toLowerCase() && !(keepConflicts && conflictingOrders(x, m)));
     if (!existing) { out.push(m); continue; }
     for (const [k, v] of Object.entries(m)) {
       if (v !== null && v !== '' && v !== false) existing[k] = v;
@@ -804,8 +825,11 @@ const STOP_POST_VERBS = [
   'mat\\s+(?:do|dena|lo|lena|lijiye|lijie|dijiye|dijie)', 'na\\s+(?:dein|den|lein|len|lijiye)', 'nahi?n?\\s+(?:dena|lena)',
   'a?apandi', 'a?apeyy?andi', 'a?apu', 'maa?nandi', 'maa?neyandi', 'stop', 'stopped', 'to be stopped', 'discontinued?',
 ].join('|');
-const STOP_POST_RE = new RegExp(`^\\s*(?:\\d+(?:\\.\\d+)?\\s*(?:mg|mcg|gm|g|ml|iu)?\\s+)?(?:(?:ko|ki|ni|nu|tablet|tablets|tab|goli|matra|maatra)\\s+)?(?:${STOP_POST_VERBS})\\b`, 'i');
-const VADDU_RE = /^\s*(?:(?:ni|nu|tablet|tab|matra|maatra)\s+)?(?:vaddu|oddu|vadhu)\b/i;
+// The dose and a dosing code may sit between the medicine and the verb: "Atorvastatin 10 mg OD band kar do".
+const STOP_DOSE_PREFIX = '(?:\\d+(?:\\.\\d+)?\\s*(?:mg|mcg|gm|g|ml|iu)?\\s+)?(?:(?:od|bd|bid|tds|tid|qid|qds|hs|sos|daily|once daily|twice daily|three times daily|four times daily|at night|[0-2½]-[0-2½]-[0-2½](?:-[0-2½])?)\\s+)?';
+const STOP_DOSE_PREFIX_RE = new RegExp(`^\\s*${STOP_DOSE_PREFIX}`, 'i');
+const STOP_POST_RE = new RegExp(`^\\s*${STOP_DOSE_PREFIX}(?:(?:ko|ki|ni|nu|tablet|tablets|tab|goli|matra|maatra)\\s+)?(?:${STOP_POST_VERBS})\\b`, 'i');
+const VADDU_RE = new RegExp(`^\\s*${STOP_DOSE_PREFIX}(?:(?:ni|nu|tablet|tab|matra|maatra)\\s+)?(?:vaddu|oddu|vadhu)\\b`, 'i');
 // "Stop Amoxicillin if a rash appears", "agar rash ho to Amoxicillin band karo": a condition, not a stop.
 const CONDITION_AFTER_RE = /^\s*(?:\d+(?:\.\d+)?\s*(?:mg|mcg|gm|g|ml|iu)?\s+)?(?:if|in case|when|whenever|after|agar|jab)\b/i;
 const CONDITION_BEFORE_RE = /\b(?:if|in case|agar|jab|vaste|aithe|ayite)\b[^;,.]*$/i;
@@ -844,7 +868,9 @@ function planStopsAndContinues(text, mentions) {
     }
     if (!a.stop) {
       const post = after.match(STOP_POST_RE) || after.match(VADDU_RE);
-      if (post) { a.stop = 'Stop'; afterVerb = after.slice(post[0].length); a.post = post[0].replace(/^\s*(?:\d+(?:\.\d+)?\s*(?:mg|mcg|gm|g|ml|iu)?\s+)?/i, '').trim(); }
+      // "Paracetamol 650 mg SOS stop if fever settles": a dosed prescription with a stop condition, not a stop.
+      const dosedCondition = post && after.match(STOP_DOSE_PREFIX_RE)[0].trim() && CONDITION_AFTER_RE.test(after.slice(post[0].length).split(CLAUSE_SPLIT)[0]);
+      if (post && !dosedCondition) { a.stop = 'Stop'; afterVerb = after.slice(post[0].length); a.post = post[0].replace(STOP_DOSE_PREFIX_RE, '').trim(); }
     }
     if (a.stop) {
       const firstClause = afterVerb.split(CLAUSE_SPLIT)[0];
@@ -885,6 +911,9 @@ function applyStops(meds, actions) {
   const advice = notes.filter((n) => !n.name || !kept.some((m) => m.drug.toLowerCase() === n.name)).map((n) => n.text);
   return { medications: kept, advice };
 }
+
+// The end of a medicine's words when the doctor took it back: "..., no,", "..., sorry,", "nahi,", "I mean".
+const REPLACED_TAIL_RE = /(?:^|[,;.])\s*(?:(?:no|nahi|nahin|nai|kaadu|kadu|(?:i'?m\s+)?sorry|i mean|matlab|actually|correction|rather|scratch that|wait|make it|make that|change(?: it| that)? to)\b[\s,.;:-]*)+$/i;
 
 // ---------- main entry point ----------
 /**
@@ -942,8 +971,15 @@ export function parseTranscript(transcript, { expectName = true } = {}) {
     leftovers.push(...extra);
     return parseMedication(mn.entry, mn.spoken, own);
   });
-  const stops = applyStops(meds, plan.actions);
-  record.medications = mergeDuplicateMedications(stops.medications);
+  // "Amoxicillin 500 mg TDS for 5 days, no, Azithromycin 500 mg OD for 3 days": a medicine followed only by
+  // a correction word is replaced by the next one, so it is dropped (never kept next to the new one).
+  const replaced = new Set();
+  mentions.forEach((mn, i) => {
+    if (i + 1 >= mentions.length || plan.actions[i + 1]?.stop) return;
+    if (REPLACED_TAIL_RE.test(text.slice(mn.end, mentions[i + 1].index))) replaced.add(i);
+  });
+  const stops = applyStops(meds.filter((_, i) => !replaced.has(i)), plan.actions.filter((_, i) => !replaced.has(i)));
+  record.medications = mergeDuplicateMedications(stops.medications, { keepConflicts: true });
   advice.push(...stops.advice);
 
   for (const l of leftovers) if (ADVICE_HINT.test(l)) advice.push(sentence(l.replace(/^\s*(?:advice|advise[sd]?|salah|salaha)\s*(?:is|:|-)?\s*/i, '')));
@@ -1017,6 +1053,7 @@ const REMOVE_PRE_RE = /(?<!\b(?:don'?t|do not|never|not|mat)\s+)\b(remove|delete
 const REMOVE_POST_RE = new RegExp(`^(?:${CMD_FILLER}\\s+)*([a-z][a-z +-]*?)\\s+(?:(?:ko|ni|nu)\\s+)?(remove|delete|stop|cancel|discontinue|hatao|hata do|hata dijiye|hatado|hata|nikalo|nikal do|nikaal do|teeseyi|teeseyandi|teeseyyandi|teesey|teesi veyandi|tiseyandi|tisey|band karo|band kar do|band kijiye|band|vaddu|aapandi|apandi|aapeyandi|apeyandi|aapeyi|aapu|apu|radd karo|radd|mat do|mat dena)\\b(?!\\s+(?:mat|nahi|nahin|na|vaddu|kaadu|cheyyaku|cheyyakandi)\\b)`);
 // "Stop X" for a medicine not on this prescription is advice ("Stop Amlodipine"), left to the dictation parser.
 const STOP_VERB_RE = /^(?:stop|band karo|band kar do|band kijiye|band|vaddu|aapandi|apandi|aapeyandi|apeyandi|aapeyi|aapu|apu)$/;
+const COMPOUND_EDIT_RE = /\b(?:add|give|start|prescribe)\b.*\b(?:and|aur|then|also|plus)\s+(?:please\s+)?(?:remove|delete|drop|stop|discontinue|cancel|omit|hatao|hata do)\b|\b(?:remove|delete|drop|stop|discontinue|cancel|omit)\b.*\b(?:and|aur|then|also|plus)\s+(?:please\s+)?(?:add|give|start|prescribe)\b/;
 const CHANGE_TO_NUMBER_RE = /\b(?:change|make|set)\s+(?:the\s+)?(?:dose\s+(?:of\s+)?)?([a-z][a-z +-]*?)\s+(?:(?:to|as|into)\s+)?(\d+(?:\.\d+)?)(?![\d.-])(?:\s*([a-z]+))?/;
 // Commands are short, so any correction word with two durations means the last one wins.
 const COMMAND_CORRECTION_RE = /\b(?:no|nahi|nahin|nai|kaadu|kadu|sorry|make it|change(?: it)? to|i mean|actually|correction|scratch that)\b/i;
@@ -1054,6 +1091,9 @@ export function parseCommand(rawText, record) {
   // "save and print", "print": save, then print the prescription. "Save", "confirm", "send to nurse": save.
   if (PRINT_RE.test(bare)) return { type: 'confirm', print: true };
   if (CONFIRM_RE.test(bare)) return { type: 'confirm' };
+  // "Add Ibuprofen 400 mg TDS for 3 days and stop Amlodipine": two changes in one sentence. Doing only one of
+  // them silently would be wrong, so ask for one change at a time.
+  if (COMPOUND_EDIT_RE.test(t)) return { type: 'unknown', ask: 'Please say one change at a time.' };
   if (REMOVE_LAST_RE.test(bare)) return meds.length ? { type: 'removeMed', index: meds.length - 1 } : { type: 'unknown' };
   // Repeat the medicines from the patient's last prescription.
   if (/\b(?:same as (?:last time|before|last visit)|repeat (?:the )?(?:last |previous |old )?(?:prescription|medicines?)|continue (?:all |the )?(?:previous|old|last|same) (?:medicines?|prescription)|(?:last|same) (?:davai|davaiyan|davaiyaan|dawai|dawaiyan|mandulu|medicines?)|last time (?:vali|wali|vali davai|wali dawai))\b/.test(t)) {

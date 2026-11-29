@@ -1318,7 +1318,9 @@ async function commandWithAI(text, d) {
   if (!applied.length) { commandNotUnderstood(text); return; }
   state.draft = { ...d, ...record };
   persistDraft();
-  afterCommand(String(reply || 'Record updated').trim());
+  // The model can only edit fields, so a reply claiming it saved, confirmed, sent or printed is never spoken.
+  const said = String(reply || '').trim();
+  afterCommand(!said || /sav|confirm|sent|send|print|discard/i.test(said) ? 'Record updated' : said);
 }
 
 let saving = false;

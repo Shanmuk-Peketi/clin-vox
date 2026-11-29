@@ -21,7 +21,7 @@ Then open **http://localhost:3000** in **Chrome or Edge**. Those browsers suppor
 
 - **No API key is needed.** Extraction runs on the device, and the header shows *"Extraction: Local · AI key not set"*.
 - If you don't have Docker, run `node server.js` instead (Node 18+, no `npm install` needed).
-- To run the tests: `npm test` (115 tests, using Node's built-in test runner). To score the parser and the safety gate on 111 scripted dictations and 38 voice commands: `npm run eval` (see [Safety checks](#safety-checks)).
+- To run the tests: `npm test` (127 tests, using Node's built-in test runner). To score the parser and the safety gate on 111 scripted dictations and 38 voice commands: `npm run eval` (see [Safety checks](#safety-checks)).
 
 ## Try it in 60 seconds
 
@@ -70,11 +70,12 @@ Saving stays blocked while any of these is open. Missing details are asked first
 
 - **Dose limits:** daily dose = strength × tablets per dose × doses a day, checked against the usual adult maximum for about 20 common OPD drugs (`public/js/limits.js`, from the National Formulary of India, BNF and product labels). Example: "Paracetamol 1000 mg, 2 tablets, four times a day" is 8 g a day. Vitamin D3 60,000 IU is allowed only weekly or as a single dose.
 - **Allergy check:** an allergy written in the nurse's note, the findings or the dictation ("allergic to penicillin", "penicillin se allergy", Devanagari and Telugu script too) is checked against the medicines, including penicillin → cephalosporin cross-reaction, NSAIDs and sulfa. "No known drug allergies" is ignored.
+- **Durations and repeats:** a fixed course longer than 180 days, a duration equal to the strength ("Dolo 650 … 650 days"), and the same medicine prescribed twice with different doses all need the doctor's confirmation.
 - **Unlisted drugs:** a real drug that is not in the demo formulary is recognised from a list of about 650 generic names (mostly the Jan Aushadhi / PMBJP list, `public/js/known-drugs.js`). It is kept under its own name and flagged, never swapped for a sound-alike (Lorazepam is not turned into Clonazepam).
 - **Misheard names:** when a misheard word is matched to a formulary drug ("amoxicilin" → Amoxicillin), the app says what it heard and asks.
 - **Safer dictation and commands:** "3 days, no, 5 days" keeps 5, but "for 3 days, no alcohol for 7 days" keeps 3; "maximum 4 times a day" is a limit, not the frequency; "stop Amlodipine" adds "Stop Amlodipine" advice instead of prescribing it; "2 tablets" is a count, not 2 mg. "Send him for chest x-ray" never saves, "cancel cetirizine" removes only Cetirizine, and "change Amoxicillin to 7" asks "milligrams or days?".
 - **Server-side gate:** the server runs the same check on every save (`PUT /api/visits/:id` returns 422 `unsafe_record`), so the API cannot be used to skip it. With `CLINIC_PIN` set, 10 wrong PINs within 10 minutes lock that address out for a while.
-- **Evaluation:** `npm run eval` scores the parser and the gate on `eval/cases.json` (96 dictations, 38 commands) and reports micro-F1, exact prescriptions and **unsafe passes** (Save enabled on a wrong or must-block prescription). `npm run eval -- --file eval/heldout.json` runs 15 separately written dictations; currently 12/15 are exact and the other 3 are blocked for review, with 0 unsafe passes. `--strict` exits 1 on any unsafe pass.
+- **Evaluation:** `npm run eval` scores the parser and the gate on `eval/cases.json` (96 dictations, 38 commands) and reports micro-F1, exact prescriptions and **unsafe passes** (Save enabled on a wrong or must-block prescription). `npm run eval -- --file eval/heldout.json` runs 15 separately written dictations; currently 13/15 are exact and the other 2 are blocked for review, with 0 unsafe passes. `--strict` exits 1 on any unsafe pass.
 
 ## Optional: AI extraction
 

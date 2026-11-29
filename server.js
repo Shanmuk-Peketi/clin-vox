@@ -180,7 +180,9 @@ async function chatJson(system, user) {
 }
 
 async function extractWithAI(transcript, today) {
-  return sanitizeRecord(await chatJson(SYSTEM_PROMPT, `Today's date: ${today}\nTranscript:\n"""${transcript}"""`));
+  const record = sanitizeRecord(await chatJson(SYSTEM_PROMPT, `Today's date: ${today}\nTranscript:\n"""${transcript}"""`));
+  record.acknowledged = []; // only the doctor confirms safety warnings, never the model
+  return record;
 }
 
 // Voice edit: the model returns a JSON patch; only whitelisted, valid ops are passed back to the browser.

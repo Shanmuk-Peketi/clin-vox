@@ -327,6 +327,9 @@ export function shiftAcknowledgements(acknowledged, index) {
   });
 }
 
+// A fixed course longer than this (in days) needs the doctor's confirmation; long-term medicines are "continue".
+const MAX_PLAIN_DAYS = 180;
+
 // Safety checks. "blocking" issues keep the Confirm button disabled; "warnings" are highlighted.
 // Blocking issues that the doctor can confirm carry {ack: true, key} and come after the real gaps
 // (missing strength, duration...), which no confirmation can clear.
@@ -361,13 +364,18 @@ export function validateRecord(record) {
     if (!str(m.drug)) blocking.push({ field: `med.${i}.drug`, medIndex: i, message: `Medicine ${i + 1}: name missing`, ask: `Which medicine is number ${i + 1}?` });
     if (needsStrength && (m.strength == null || m.strength === '')) {
       blocking.push({ field: `med.${i}.strength`, medIndex: i, message: `${name}: strength missing`, ask: `What strength for ${name}?` });
+    } else if (needsStrength && !(Number(m.strength) > 0)) {
+      blocking.push({ field: `med.${i}.strength`, medIndex: i, message: `${name}: strength must be more than 0`, ask: `What strength for ${name}?` });
     } else if (needsStrength && !m.unit) {
       blocking.push({ field: `med.${i}.unit`, medIndex: i, message: `${name}: unit missing (mg, ml…)`, ask: `${name} ${m.strength}, in milligrams or ml?` });
+    } else if (needsStrength && !UNITS.includes(m.unit)) {
+      blocking.push({ field: `med.${i}.unit`, medIndex: i, message: `${name}: unit '${m.unit}' is not a medicine unit (mg, ml…)`, ask: `${name} ${m.strength}, in milligrams or ml?` });
     }
     if (!str(m.frequency) && !m.asNeeded) blocking.push({ field: `med.${i}.frequency`, medIndex: i, message: `${name}: how often is missing`, ask: `How often should ${name} be taken?` });
     if (!m.asNeeded && !m.ongoing && !(Number(m.durationDays) > 0)) {
       blocking.push({ field: `med.${i}.duration`, medIndex: i, message: `${name}: duration missing`, ask: `Duration for ${name}?` });
     }
+    if (str(m.frequency) && !FREQUENCIES.includes(str(m.frequency))) warnings.push({ field: `med.${i}.frequency`, medIndex: i, message: `${name}: '${str(m.frequency)}' is not a usual frequency: check it` });
     if (m.unitAssumed && m.unit) warnings.push({ field: `med.${i}.unit`, medIndex: i, message: `${name}: unit not spoken, assumed ${m.unit}` });
     if (entry && needsStrength && m.strength != null && m.unit && entry.strengths.length) {
       const v = toEntryUnit(Number(m.strength), m.unit, entry.unit);
@@ -405,6 +413,18 @@ export function validateRecord(record) {
     }
     const freq = entry ? frequencyIssue(m, entry.name) : null;
     if (freq) confirm({ field: `med.${i}.frequency`, medIndex: i, key: ackKey('freq', i, m.drug), ...freq });
+    // A duration that is implausibly long, or the same number as the strength ("Dolo 650 ... 650 days"),
+    // is usually a misheard dose: the doctor confirms it.
+    const days = Number(m.durationDays);
+    if (!m.ongoing && days > 0 && (days > MAX_PLAIN_DAYS || (days >= 20 && days === Number(m.strength)))) {
+      const why = days > MAX_PLAIN_DAYS ? 'is unusually long' : 'is the same number as the strength';
+      confirm({ field: `med.${i}.duration`, medIndex: i, key: ackKey('duration', i, m.drug), message: `${name}: ${days} days ${why}: check the duration`, ask: `${name} for ${days} days. Is that duration correct?` });
+    }
+    // The same medicine twice (two strengths or frequencies) is easy to say by mistake: the doctor confirms both.
+    const first = meds.findIndex((x) => str(x?.drug).toLowerCase() === str(m.drug).toLowerCase());
+    if (first >= 0 && first < i) {
+      confirm({ field: drugField, medIndex: i, key: ackKey('duplicate', i, m.drug), message: `${name} is on the prescription twice: check both orders`, ask: `${name} is on the prescription twice. Say yes to keep both, or remove one.` });
+    }
   });
   blocking.push(...toConfirm);
   return { ok: blocking.length === 0, blocking, warnings };
@@ -475,7 +495,10 @@ export function buildReadBack(record, validation = validateRecord(record)) {
 
   for (const m of record.medications || []) {
     const bits = [m.drug];
-    if (m.strength != null) bits.push(`${m.strength} ${SPOKEN_UNITS[m.unit] || m.unit || ''}`.trim());
+    if (m.strength != null) {
+      const unitWord = SPOKEN_UNITS[m.unit] || m.unit || '';
+      bits.push(`${m.strength} ${Number(m.strength) === 1 ? unitWord.replace(/(gram|unit)s$/, '$1') : unitWord}`.trim());
+    }
     const freq = formatFrequency(m);
     if (freq !== '—') bits.push(freq.replace('(SOS)', '').trim());
     if (m.ongoing) bits.push('continue');
