@@ -1,4 +1,4 @@
-# VaaniScribe: zero-dependency Node.js app. No npm install, no build step, no secret keys needed.
+# ClinVox: zero-dependency Node.js app. No npm install, no build step, no secret keys needed.
 FROM node:22-alpine
 
 WORKDIR /app

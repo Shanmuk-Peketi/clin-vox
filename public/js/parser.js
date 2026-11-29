@@ -1,4 +1,4 @@
-// VaaniScribe: on-device extraction. No network, no API key.
+// ClinVox: on-device extraction. No network, no API key.
 // Turns a spoken consultation summary in English, Hindi + English or Telugu + English
 // into a structured record that the doctor reviews before anything is saved.
 

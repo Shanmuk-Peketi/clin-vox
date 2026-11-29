@@ -1,4 +1,4 @@
-// VaaniScribe: app shell. Views: home → capture (speak) → review (check, voice commands) → prescription.
+// ClinVox: app shell. Views: home → capture (speak) → review (check, voice commands) → prescription.
 import { parseTranscript, parseCommand } from './parser.js';
 import {
   validateRecord, buildReadBack, buildRxText, sanitizeRecord, applyUnitAssumptions,
@@ -75,7 +75,7 @@ function renderBadges() {
   const sr = recognitionSupported();
   const ai = state.config.llmEnabled;
   $('#badges').innerHTML = `
-    <span class="badge ${sr ? '' : 'badge-warn'}" title="${sr ? 'Live dictation uses the browser speech service, which may process audio in the cloud. VaaniScribe never stores audio.' : 'Use Chrome or Edge for the live mic, or dictate into the text box with Wispr Flow.'}">🎙 Speech: ${sr ? 'browser service (demo)' : 'type or Wispr Flow'}</span>
+    <span class="badge ${sr ? '' : 'badge-warn'}" title="${sr ? 'Live dictation uses the browser speech service, which may process audio in the cloud. ClinVox never stores audio.' : 'Use Chrome or Edge for the live mic, or dictate into the text box with Wispr Flow.'}">🎙 Speech: ${sr ? 'browser service (demo)' : 'type or Wispr Flow'}</span>
     <span class="badge ${ai ? 'badge-ai' : 'badge-local'}" title="${esc(state.config.message)}">🧠 Extraction: ${ai ? `AI · ${esc(state.config.model)}` : 'on-device · AI key not set'}</span>
     <span class="badge badge-local" title="Visits are stored only in this browser">🔒 Records stay on this device</span>`;
 }
@@ -100,7 +100,7 @@ function renderHome() {
     <div class="hero card">
       <div class="hero-text">
         <h1>Speak the consultation.<br>Get the prescription.</h1>
-        <p>Dictate in English, Hindi or Telugu, or a mix. VaaniScribe structures what you say, reads it back, and saves only when you say <strong>“Confirm”</strong>.</p>
+        <p>Dictate in English, Hindi or Telugu, or a mix. ClinVox structures what you say, reads it back, and saves only when you say <strong>“Confirm”</strong>.</p>
         <ul class="hero-points">
           <li>Works without any API key: extraction runs on this device</li>
           <li>Flags missing doses and durations, unusual strengths and sound-alike drugs before saving</li>
@@ -696,7 +696,7 @@ function renderRx() {
       ${line('Advice', (rec.advice || []).join('; '))}
       ${rec.followUpDays ? line('Follow-up', `${formatDate(addDays(when, rec.followUpDays))} (in ${formatDays(rec.followUpDays)})`) : ''}
       <footer class="rx-foot">
-        <span>Confirmed ${rec.confirmedBy === 'voice' ? 'by voice ' : ''}at ${timeOf(when)} · dictated with VaaniScribe</span>
+        <span>Confirmed ${rec.confirmedBy === 'voice' ? 'by voice ' : ''}at ${timeOf(when)} · dictated with ClinVox</span>
         <span class="rx-sign">Signature</span>
       </footer>
     </article>`;
@@ -706,7 +706,7 @@ function renderRx() {
   $('#btn-copy').onclick = async () => toast((await copyText(buildRxText(rec, s))) ? 'Prescription copied as text.' : 'Copy failed: select and copy manually.', 'ok');
   $('#btn-fhir').onclick = () => {
     const slug = (p.name || 'patient').toLowerCase().replace(/[^a-z0-9]+/g, '-');
-    download(`vaaniscribe-${slug}-${when.toISOString().slice(0, 10)}.fhir.json`, JSON.stringify(toFhirBundle(rec, s), null, 2), 'application/fhir+json');
+    download(`clinvox-${slug}-${when.toISOString().slice(0, 10)}.fhir.json`, JSON.stringify(toFhirBundle(rec, s), null, 2), 'application/fhir+json');
     toast('FHIR R4 bundle downloaded.', 'ok');
   };
 }

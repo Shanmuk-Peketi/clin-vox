@@ -1,4 +1,4 @@
-// VaaniScribe: export a confirmed visit as a FHIR R4 Bundle.
+// ClinVox: export a confirmed visit as a FHIR R4 Bundle.
 // Plain FHIR R4 resources, so the record can later be mapped to ABDM (NRCeS) profiles and linked to a patient's ABHA.
 import { addDays, formatDose, formatFrequency, formatDuration } from './clinical.js';
 
@@ -37,7 +37,7 @@ export function toFhirBundle(record, settings = {}) {
       resourceType: 'Patient',
       name: [{ text: p.name || 'Unknown' }],
       ...(GENDER[p.sex] ? { gender: GENDER[p.sex] } : {}),
-      ...(p.age != null ? { extension: [{ url: 'https://vaaniscribe.example/fhir/age-at-visit', valueAge: { value: Number(p.age), unit: 'years', system: 'http://unitsofmeasure.org', code: 'a' } }] } : {}),
+      ...(p.age != null ? { extension: [{ url: 'https://clinvox.example/fhir/age-at-visit', valueAge: { value: Number(p.age), unit: 'years', system: 'http://unitsofmeasure.org', code: 'a' } }] } : {}),
     },
   });
 
@@ -133,7 +133,7 @@ export function toFhirBundle(record, settings = {}) {
     resourceType: 'Bundle',
     type: 'collection',
     timestamp: when.toISOString(),
-    meta: { tag: [{ system: 'https://vaaniscribe.example/extraction', code: record.source || 'rules' }] },
+    meta: { tag: [{ system: 'https://clinvox.example/extraction', code: record.source || 'rules' }] },
     entry: entries,
   };
 }

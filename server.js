@@ -1,4 +1,4 @@
-// VaaniScribe server: serves the web app and, only if an AI key is configured, proxies AI extraction.
+// ClinVox server: serves the web app and, only if an AI key is configured, proxies AI extraction.
 // Zero dependencies. Starts and works without any API key: the browser app falls back to its
 // on-device parser and shows "AI key not set".
 import http from 'node:http';
@@ -164,7 +164,7 @@ const server = http.createServer(async (req, res) => {
 });
 
 server.listen(PORT, HOST, () => {
-  console.log(`VaaniScribe ${VERSION} running at http://localhost:${PORT}`);
+  console.log(`ClinVox ${VERSION} running at http://localhost:${PORT}`);
   console.log(LLM_API_KEY ? `AI extraction: on (${LLM_MODEL} via ${new URL(LLM_BASE_URL).host})` : 'AI extraction: key not set, using the on-device parser (this is fine).');
 });
 
