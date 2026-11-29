@@ -1018,6 +1018,8 @@ const REMOVE_POST_RE = new RegExp(`^(?:${CMD_FILLER}\\s+)*([a-z][a-z +-]*?)\\s+(
 // "Stop X" for a medicine not on this prescription is advice ("Stop Amlodipine"), left to the dictation parser.
 const STOP_VERB_RE = /^(?:stop|band karo|band kar do|band kijiye|band|vaddu|aapandi|apandi|aapeyandi|apeyandi|aapeyi|aapu|apu)$/;
 const CHANGE_TO_NUMBER_RE = /\b(?:change|make|set)\s+(?:the\s+)?(?:dose\s+(?:of\s+)?)?([a-z][a-z +-]*?)\s+(?:(?:to|as|into)\s+)?(\d+(?:\.\d+)?)(?![\d.-])(?:\s*([a-z]+))?/;
+// Commands are short, so any correction word with two durations means the last one wins.
+const COMMAND_CORRECTION_RE = /\b(?:no|nahi|nahin|nai|kaadu|kadu|sorry|make it|change(?: it)? to|i mean|actually|correction|scratch that)\b/i;
 const EDIT_PRONOUN_RE = /\b(?:make|change|set)\s+(?:it|that|this|the dose|dose)\b/;
 const TIME_UNIT_WORD_RE = new RegExp(`^(?:${TIME_UNITS})$`);
 const COUNT_UNIT_WORD_RE = new RegExp(`^(?:${COUNT_UNITS})$`);
@@ -1091,7 +1093,7 @@ export function parseCommand(rawText, record) {
 
   // Durations said in the command; after a self-correction ("5 days, no, make it 3 days") the last one wins.
   const durations = [...t.matchAll(DURATION_RE_G)];
-  const duration = durations.length ? durations[durations.length > 1 && CORRECTION_RE.test(t) ? durations.length - 1 : 0] : null;
+  const duration = durations.length ? durations[durations.length > 1 && COMMAND_CORRECTION_RE.test(t) ? durations.length - 1 : 0] : null;
   const durationDays = duration ? Math.round(Number(duration[1]) * unitToDays(duration[2])) : null;
 
   // A medicine already on the record, said again with new details: "paracetamol 500 mg twice daily for 5 days".
