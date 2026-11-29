@@ -1242,3 +1242,122 @@ export function parseCommand(rawText, record) {
   if (ONGOING_RE.test(t) && named >= 0) return { type: 'setOngoing', index: named };
   return { type: 'unknown' };
 }
+
+// ---------- hands-free mode: wake phrases and the end of a dictation ----------
+// "ClinVox" and the ways speech recognition tends to hear it: "clin vox", "clinvoks", "klinvox", "clean vox",
+// "clinic vox", "clean box", "clinbox", and the romanized Devanagari / Telugu forms ("klinavoks", "klinvaks").
+const WAKE_WORD = '(?:c|k)l(?:i|ee|ea|e)n(?:ic|a|i)?\\s?(?:v|b)(?:o|a|aa)(?:x|ks|cks|cs|kes)';
+const WAKE_RE = new RegExp(`^(?:(?:hey|hi|hello|ok|okay)\\s+)?${WAKE_WORD}(?![a-z])\\s*`);
+const WAKE_LEAD_FILLER_RE = /^(?:please|pls|plz|kindly|ok|okay|ji)(?:\s+|$)/;
+const WAKE_TAIL_FILLER_RE = /(?:^|\s+)(?:please|pls|plz|ji|now|sir|madam|thanks|thank you|garu|andi)$/;
+const NEW_WORD = '(?:a\\s+)?(?:new|naya|nayi|nya|kotha|kotta|kottha|nyu)';
+const WAKE_INTENTS = [
+  { intent: 'off', roles: ['doctor', 'nurse', null], re: /^(?:stop listening|stop lisaning|(?:turn|switch) off hands ?free(?: mode)?|hands ?free(?: mode)? (?:off|band karo|band|aapandi|apandi))$/ },
+  { intent: 'next', roles: ['doctor'], re: /^(?:call (?:the )?)?(?:next|nekst|agla|agala|agle|aglaa)(?: (?:patient|pesent|mareez|mariz|marij|one|person|token))?(?: (?:ko )?(?:pilavandi|pilavu|piluvu|pilu|bulao|bulaiye|bulaao|bhejo|bhejiye|lao|laiye|randi|call karo))?$/ },
+  { intent: 'walkin', roles: ['doctor'], re: new RegExp(`^(?:${NEW_WORD} (?:patient|consultation|consult|walk ?in)|walk ?in(?: patient| consultation)?|vok in|start (?:a )?new consultation)$`) },
+  { intent: 'intake', roles: ['nurse'], re: new RegExp(`^${NEW_WORD} (?:patient(?: intake)?|intake|registration|entry)$`) },
+  { intent: 'print', roles: ['nurse'], re: /^print(?: (?:next|the next one|next one|it|prescription|the prescription|next prescription|karo|kar do|cheyyandi|cheyi))?$/ },
+];
+
+// Lowercase, romanized (Devanagari / Telugu script as the app reads commands), punctuation and hyphens as spaces.
+function wakeText(text) {
+  return romanizeIndic(String(text || '')).toLowerCase()
+    .replace(/['’‘`]/g, '')
+    .replace(/[^a-z0-9\s]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * Hands-free wake phrases on the desk. The wake word must start the utterance ("ClinVox, next patient"),
+ * so "next patient please come in" said in the room does nothing. Returns {intent} or null:
+ * doctor: 'next' (call the next patient), 'walkin' (new consultation); nurse: 'intake' (new patient), 'print';
+ * both: 'off' (stop listening); the wake word alone: 'wake'. With `awake` (just after "ClinVox" alone,
+ * answered with "Yes?") one command is accepted without the wake word. Anything else is null.
+ */
+export function parseWake(text, { role = null, awake = false } = {}) {
+  const t = wakeText(text);
+  if (!t) return null;
+  const m = t.match(WAKE_RE);
+  if (!m && !awake) return null;
+  let rest = m ? t.slice(m[0].length) : t;
+  for (let changed = true; changed;) {
+    const before = rest;
+    rest = rest.replace(WAKE_RE, '').replace(WAKE_LEAD_FILLER_RE, '').replace(WAKE_TAIL_FILLER_RE, '').trim();
+    changed = rest !== before;
+  }
+  if (!rest) return m ? { intent: 'wake' } : null;
+  const r = role === 'doctor' || role === 'nurse' ? role : null;
+  const hit = WAKE_INTENTS.find((x) => x.roles.includes(r) && x.re.test(rest));
+  return hit ? { intent: hit.intent } : null;
+}
+
+// Phrases that end a hands-free dictation when they are the last thing said ("…review in 4 days. Done.").
+const END_PHRASES = [
+  'end dictation', 'stop dictation', 'dictation over', 'dictation done', 'dictation finished', 'dictation khatam',
+  'thats all', 'that is all', 'thats it', 'that is it', 'i am done', 'im done', 'all done', 'done', 'finish', 'finished',
+  'bas itna hi', 'bas itna', 'bas itana', 'bas itni', 'bas', 'ho gaya', 'ho gya', 'ho gayi',
+  'aipoyindi', 'ayipoyindi', 'aypoyindi', 'chaalu', 'chalu', 'inthe', 'inte', 'anthe',
+].map((p) => p.split(' ')).sort((a, b) => b.length - a.length);
+const END_TAIL_FILLERS = new Set(['please', 'pls', 'ji', 'jee', 'thanks', 'sir', 'madam', 'andi']);
+// The same words inside the dictation itself: "chest x-ray done", "has been done", "finish the course",
+// "bukhar kam ho gaya", "teen din ho gaya", "BP ki dawai chalu", "Amlodipine chalu", "mandulu aipoyindi".
+const DONE_CONTENT_RE = /^(?:xray|test|tests|scan|scans|ultrasound|usg|ecg|ekg|echo|cbc|lft|kft|rft|mri|ct|dressing|surgery|operation|vaccination|vaccine|injection|procedure|biopsy|investigation|investigations|report|reports|nebulization|nebulisation|work|already|been|being|was|is|are|were|has|have|had|not|get|got|be|well)$/;
+const FINISH_CONTENT_RE = /^(?:course|antibiotic|antibiotics|medicine|medicines|tablets|has|have|had|was|is|not|already|to|will|should|must|please|dont|never)$/;
+const HO_GAYA_END_RE = /^(?:bas|ok|okay|sab|chalo|ab|aur|dictation|prescription|done|itna|itana|likh|likha|likhna)$/;
+const CHALU_CONTENT_RE = /^(?:dawai|davai|dawa|dava|dawaai|davaai|medicine|medicines|tablet|tablets|goli|treatment|ilaj|course|rakho|rakhna|mg|ml|\d.*)$/;
+const AIPOYINDI_CONTENT_RE = /^(?:mandulu|mandu|tablets|tablet|course|injection|syrup)$/;
+
+function endPhraseIsContent(phrase, prev, prevBoundary) {
+  if (!prev || prevBoundary) return false;
+  switch (phrase) {
+    case 'done': return DONE_CONTENT_RE.test(prev);
+    case 'finish': case 'finished': return FINISH_CONTENT_RE.test(prev);
+    case 'ho gaya': case 'ho gya': case 'ho gayi': return !HO_GAYA_END_RE.test(prev);
+    case 'chaalu': case 'chalu': return CHALU_CONTENT_RE.test(prev) || Boolean(drugIdentity(prev));
+    case 'aipoyindi': case 'ayipoyindi': case 'aypoyindi': return AIPOYINDI_CONTENT_RE.test(prev);
+    default: return false;
+  }
+}
+
+/**
+ * Hands-free dictation: did the doctor end it with "done", "that's all", "ho gaya", "bas", "aipoyindi", "chaalu", "inthe"…?
+ * Returns {text, ended}: the dictation without the end phrase (and a "ClinVox" or "please"/"thank you" around it).
+ * The phrase must be the last thing said, and the same words used as content ("x-ray done", "kam ho gaya") do not count.
+ */
+export function stripEndPhrase(text) {
+  const raw = String(text ?? '');
+  const toks = [];
+  for (const m of raw.matchAll(/\S+/g)) {
+    toks.push({ start: m.index, raw: m[0], w: romanizeIndic(m[0]).toLowerCase().replace(/[^a-z0-9]/g, '') });
+  }
+  let end = toks.length; // tokens [0, end) are kept
+  let ended = false;
+  const words = () => toks.slice(0, end).filter((t) => t.w);
+  for (let pass = 0; pass < 3; pass++) {
+    let ws = words();
+    let n = ws.length;
+    // "done, thank you", "bas ji": polite words after the end phrase go with it.
+    while (n && (END_TAIL_FILLERS.has(ws[n - 1].w) || (n > 1 && ws[n - 2].w === 'thank' && ws[n - 1].w === 'you'))) n -= ws[n - 1].w === 'you' ? 2 : 1;
+    const phrase = END_PHRASES.find((p) => p.length <= n && p.every((w, i) => ws[n - p.length + i].w === w));
+    if (!phrase) break;
+    const first = ws[n - phrase.length];
+    const k = toks.indexOf(first);
+    const prev = n - phrase.length > 0 ? ws[n - phrase.length - 1] : null;
+    // A pause the recogniser wrote as punctuation ("five days, done") marks the phrase as said on its own.
+    const boundary = Boolean(prev) && (/[,.;:!?।]$/.test(prev.raw) || toks.slice(toks.indexOf(prev) + 1, k).some((t) => !t.w));
+    if (endPhraseIsContent(phrase.join(' '), prev?.w, boundary)) break;
+    end = k;
+    ended = true;
+    // "ClinVox, done": the wake word said before the end phrase goes too.
+    ws = words();
+    const tail2 = ws.slice(-2).map((t) => t.w).join(' ');
+    const tail1 = ws.length ? ws[ws.length - 1].w : '';
+    const wakeOnly = new RegExp(`^${WAKE_WORD}$`);
+    if (ws.length >= 2 && wakeOnly.test(tail2)) end = toks.indexOf(ws[ws.length - 2]);
+    else if (tail1 && wakeOnly.test(tail1)) end = toks.indexOf(ws[ws.length - 1]);
+  }
+  if (!ended) return { text: raw, ended: false };
+  const cut = end < toks.length ? toks[end].start : raw.length;
+  return { text: raw.slice(0, cut).replace(/[\s,;:–—-]+$/, ''), ended: true };
+}

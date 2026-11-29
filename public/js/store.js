@@ -13,6 +13,8 @@ export const DEFAULT_SETTINGS = {
   listenAfterReadBack: true,
   // Use the browser's cloud speech service when on-device recognition is not available.
   allowCloudSpeech: true,
+  // Hands-free mode: "ClinVox, next patient" starts a dictation, "done" ends it (see app.js).
+  handsFree: false,
 };
 
 function read(key, fallback) {

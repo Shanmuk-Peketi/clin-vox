@@ -1,0 +1,150 @@
+// Hands-free mode: the wake phrases heard on the desk (parseWake) and the phrases that end a dictation
+// (stripEndPhrase). Both are pure functions in parser.js; app.js only wires them to the microphone.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { parseWake, stripEndPhrase } from '../public/js/parser.js';
+
+const doctor = { role: 'doctor' };
+const nurse = { role: 'nurse' };
+const intent = (text, opts) => parseWake(text, opts)?.intent ?? null;
+
+test('doctor desk: "ClinVox, next patient" and "ClinVox, walk-in" in English, Hindi and Telugu', () => {
+  for (const t of ['ClinVox, next patient', 'clinvox next patient', 'ClinVox call next', 'ClinVox, call the next patient', 'ClinVox call next patient',
+    'ClinVox next patient please', 'ClinVox, next', 'Hey ClinVox, next patient', 'ClinVox agla patient', 'ClinVox, next patient pilavandi',
+    'ClinVox agle patient ko bulao', 'क्लिनवॉक्स अगला पेशेंट', 'क्लिनवॉक्स, नेक्स्ट पेशेंट', 'క్లిన్వాక్స్ నెక్స్ట్ పేషెంట్', 'క్లిన్వాక్స్ నెక్స్ట్ పేషెంట్ పిలవండి']) {
+    assert.equal(intent(t, doctor), 'next', t);
+  }
+  for (const t of ['ClinVox, walk-in', 'ClinVox walk in', 'clinvox walkin', 'ClinVox new patient', 'ClinVox, new consultation', 'ClinVox please walk in',
+    'ClinVox naya patient', 'क्लिनवॉक्स वॉक इन', 'క్లిన్వాక్స్ కొత్త పేషెంట్']) {
+    assert.equal(intent(t, doctor), 'walkin', t);
+  }
+});
+
+test('nurse desk: "ClinVox, new patient" and "ClinVox, print"', () => {
+  for (const t of ['ClinVox, new patient', 'ClinVox new intake', 'ClinVox new patient intake', 'clinvox naya patient', 'clinvox kotha patient',
+    'क्लिनवॉक्स नया पेशेंट', 'క్లిన్వాక్స్ కొత్త పేషెంట్', 'ClinVox, new patient please']) {
+    assert.equal(intent(t, nurse), 'intake', t);
+  }
+  for (const t of ['ClinVox print', 'ClinVox, print next', 'clinvox print the next one', 'క్లిన్వాక్స్ ప్రింట్', 'क्लिनवॉक्स प्रिंट']) {
+    assert.equal(intent(t, nurse), 'print', t);
+  }
+});
+
+test('both desks: "stop listening" / "hands-free off" turn hands-free off', () => {
+  for (const opts of [doctor, nurse, {}]) {
+    for (const t of ['ClinVox, stop listening', 'ClinVox hands-free off', 'ClinVox hands free off', 'clinvox handsfree off', 'ClinVox, turn off hands-free']) {
+      assert.equal(intent(t, opts), 'off', `${t} ${JSON.stringify(opts)}`);
+    }
+  }
+});
+
+test('the wake word as speech recognition hears it', () => {
+  for (const w of ['ClinVox', 'clinvox', 'Clin Vox', 'Clin-Vox', 'clinvoks', 'klinvox', 'clean vox', 'clinic vox', 'clean box', 'clin box', 'clinbox',
+    'क्लिनवॉक्स', 'क्लिनवोक्स', 'क्लिन वॉक्स', 'క్లిన్వాక్స్', 'క్లిన్ వాక్స్']) {
+    assert.equal(intent(`${w}, next patient`, doctor), 'next', w);
+    assert.equal(intent(`${w} new patient`, nurse), 'intake', w);
+  }
+});
+
+test('the wake word alone wakes ClinVox; the next command may then skip it', () => {
+  for (const t of ['ClinVox', 'ClinVox.', 'Hey ClinVox', 'ClinVox please', 'OK ClinVox', 'क्लिनवॉक्स', 'క్లిన్వాక్స్']) {
+    assert.deepEqual(parseWake(t, doctor), { intent: 'wake' }, t);
+    assert.deepEqual(parseWake(t, nurse), { intent: 'wake' }, t);
+  }
+  // within the "Yes?" window one command counts without the wake word
+  assert.deepEqual(parseWake('next patient', { role: 'doctor', awake: true }), { intent: 'next' });
+  assert.deepEqual(parseWake('walk in', { role: 'doctor', awake: true }), { intent: 'walkin' });
+  assert.deepEqual(parseWake('new patient', { role: 'nurse', awake: true }), { intent: 'intake' });
+  assert.deepEqual(parseWake('ClinVox new patient', { role: 'nurse', awake: true }), { intent: 'intake' });
+  // …but not anything else, and not outside that window
+  assert.equal(parseWake('yes', { role: 'doctor', awake: true }), null); // the app's own "Yes?"
+  assert.equal(parseWake('next patient please come in', { role: 'doctor', awake: true }), null);
+  assert.equal(parseWake('next patient', doctor), null);
+});
+
+test('without the wake word at the start, nothing is a command', () => {
+  for (const t of ['next patient please come in', 'next patient', 'call next', 'new patient', 'walk in', 'print', 'stop listening',
+    'please print the report', 'agla patient', 'the next patient is my cousin', 'I told ClinVox next patient', 'so clinvox next patient',
+    'क्लिनिक में अगला पेशेंट', '', '   ', null, undefined]) {
+    assert.equal(parseWake(t, doctor), null, String(t));
+    assert.equal(parseWake(t, nurse), null, String(t));
+  }
+});
+
+test('the wake word followed by something that is not a command is ignored', () => {
+  for (const t of ['ClinVox next patient please come in', 'ClinVox what is the time', 'ClinVox save', 'ClinVox discard', 'clean box of gloves please',
+    'ClinVox new patient and print', 'ClinVox ClinVox next patient next patient', 'clinic visit next week', 'ClinVox, next patient is waiting outside']) {
+    assert.equal(parseWake(t, doctor), null, t);
+    assert.equal(parseWake(t, nurse), null, t);
+  }
+});
+
+test('commands belong to their desk', () => {
+  assert.equal(parseWake('ClinVox next patient', nurse), null);
+  assert.equal(parseWake('ClinVox call next', nurse), null);
+  assert.equal(parseWake('ClinVox walk in', nurse), null);
+  assert.equal(parseWake('ClinVox print', doctor), null);
+  assert.equal(parseWake('ClinVox new intake', doctor), null);
+  assert.equal(parseWake('ClinVox new patient', {}), null); // no role chosen yet
+  assert.deepEqual(parseWake('ClinVox new patient', doctor), { intent: 'walkin' });
+  assert.deepEqual(parseWake('ClinVox new patient', nurse), { intent: 'intake' });
+});
+
+test('stripEndPhrase: an end phrase at the end ends the dictation and is removed', () => {
+  const cases = [
+    ['Patient Rajesh, 42, fever for three days; Azithromycin 500 mg once daily for five days, review in four days. Done.',
+      'Patient Rajesh, 42, fever for three days; Azithromycin 500 mg once daily for five days, review in four days.'],
+    ['Paracetamol 650 mg SOS done', 'Paracetamol 650 mg SOS'],
+    ['Paracetamol 650 mg SOS, done, thank you', 'Paracetamol 650 mg SOS'],
+    ["review in two weeks that's all", 'review in two weeks'],
+    ['review in two weeks, that is all.', 'review in two weeks'],
+    ['Cetirizine 10 mg at night for 5 days finish', 'Cetirizine 10 mg at night for 5 days'],
+    ['Cetirizine 10 mg at night for 5 days finished', 'Cetirizine 10 mg at night for 5 days'],
+    ['Metformin 500 twice daily end dictation', 'Metformin 500 twice daily'],
+    ['Metformin 500 twice daily stop dictation please', 'Metformin 500 twice daily'],
+    ['do din se pet dard, Ondansetron 4 mg BD ho gaya', null], // "BD ho gaya": not after an end word, see below
+    ['Ondansetron 4 mg BD for two days, ho gaya', 'Ondansetron 4 mg BD for two days'],
+    ['Ondansetron 4 mg BD for two days bas ho gaya', 'Ondansetron 4 mg BD for two days'],
+    ['Ondansetron 4 mg BD for two days bas', 'Ondansetron 4 mg BD for two days'],
+    ['Ondansetron 4 mg BD for two days bas itna', 'Ondansetron 4 mg BD for two days'],
+    ['Metformin 500 mg twice daily continue cheyyandi aipoyindi', 'Metformin 500 mg twice daily continue cheyyandi'],
+    ['Metformin 500 mg twice daily continue cheyyandi ayipoyindi', 'Metformin 500 mg twice daily continue cheyyandi'],
+    ['Metformin 500 mg twice daily continue cheyyandi chaalu', 'Metformin 500 mg twice daily continue cheyyandi'],
+    ['Metformin 500 mg twice daily continue cheyyandi inthe', 'Metformin 500 mg twice daily continue cheyyandi'],
+    ['ClinVox, done', ''],
+    ['review in four days clin vox done', 'review in four days'],
+    ['done', ''],
+    ["That's all.", ''],
+  ];
+  for (const [input, want] of cases) {
+    const got = stripEndPhrase(input);
+    if (want === null) assert.deepEqual(got, { text: input, ended: false }, input);
+    else assert.deepEqual(got, { text: want, ended: true }, input);
+  }
+});
+
+test('stripEndPhrase: Hindi and Telugu script', () => {
+  assert.deepEqual(stripEndPhrase('दो दिन से पेट दर्द, ओंडांसेट्रॉन 4 mg, हो गया'), { text: 'दो दिन से पेट दर्द, ओंडांसेट्रॉन 4 mg', ended: true });
+  assert.deepEqual(stripEndPhrase('दो दिन से पेट दर्द बस'), { text: 'दो दिन से पेट दर्द', ended: true });
+  assert.deepEqual(stripEndPhrase('दो दिन से पेट दर्द बस इतना'), { text: 'दो दिन से पेट दर्द', ended: true });
+  assert.deepEqual(stripEndPhrase('రెండు వారాల్లో రివ్యూ అయిపోయింది'), { text: 'రెండు వారాల్లో రివ్యూ', ended: true });
+  assert.deepEqual(stripEndPhrase('రెండు వారాల్లో రివ్యూ చాలు'), { text: 'రెండు వారాల్లో రివ్యూ', ended: true });
+  assert.deepEqual(stripEndPhrase('రెండు వారాల్లో రివ్యూ ఇంతే'), { text: 'రెండు వారాల్లో రివ్యూ', ended: true });
+  assert.deepEqual(stripEndPhrase('बुखार कम हो गया'), { text: 'बुखार कम हो गया', ended: false });
+});
+
+test('stripEndPhrase: the same words used inside the dictation do not end it', () => {
+  for (const t of ['chest x-ray done', 'CBC test done', 'dressing done', 'it has been done', 'ECG was done', 'finish the course',
+    'please finish', 'antibiotics course finished', 'bukhar kam ho gaya', 'pet dard theek ho gaya', 'teen din ho gaya', '3 din ho gaya',
+    'BP ki dawai chalu', 'Amlodipine chalu', 'Amlodipine 5 mg chalu', 'mandulu aipoyindi', 'done with the x-ray, now Paracetamol 650',
+    'review in four days', 'Sunita ji', 'thank you', '', 'done and dusted 5 days Paracetamol']) {
+    assert.deepEqual(stripEndPhrase(t), { text: t, ended: false }, t);
+  }
+});
+
+test('stripEndPhrase keeps everything before the end phrase exactly as dictated', () => {
+  const said = 'Patient Lakshmi garu, 58, sugar levels ekkuva ga unnayi;\nMetformin 500 mg twice daily after food continue cheyyandi';
+  assert.deepEqual(stripEndPhrase(`${said}, inthe.`), { text: said, ended: true });
+  assert.deepEqual(stripEndPhrase(said), { text: said, ended: false });
+  assert.deepEqual(stripEndPhrase(null), { text: '', ended: false });
+});

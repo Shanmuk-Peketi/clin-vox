@@ -39,6 +39,11 @@ export async function installOnDevice(lang) {
   }
 }
 
+// Recognitions started and not yet ended (stop/abort end them asynchronously). Hands-free mode waits for
+// this to reach 0 before it opens another microphone, so two recognitions never run at once.
+let liveRecognitions = 0;
+export const recognitionsLive = () => liveRecognitions;
+
 export class Listener {
   constructor({ lang = 'en-IN', continuous = true, processLocally = false, onStart, onInterim, onFinal, onEnd, onError } = {}) {
     const Ctor = Recognition();
@@ -61,12 +66,20 @@ export class Listener {
       onInterim?.(interim);
     };
     this.rec.onerror = (e) => onError?.(e.error || 'unknown');
-    this.rec.onend = () => { this.active = false; onEnd?.(); };
+    this.rec.onend = () => {
+      this.active = false;
+      if (this.live) { this.live = false; liveRecognitions = Math.max(0, liveRecognitions - 1); }
+      onEnd?.();
+    };
   }
 
   start() {
     if (!this.rec) return false;
-    try { this.rec.start(); return true; } catch { return false; }
+    try {
+      this.rec.start();
+      if (!this.live) { this.live = true; liveRecognitions++; }
+      return true;
+    } catch { return false; }
   }
 
   stop() {
@@ -103,21 +116,40 @@ function pickVoice(lang) {
   return voices.find((v) => v.lang === lang) || voices.find((v) => v.lang?.startsWith(lang.split('-')[0])) || null;
 }
 
+// What the app is saying right now, so hands-free mode never opens a command microphone over its own voice.
+let speechSeq = 0;
+let speakingSince = 0;
+export function isSpeaking() {
+  if (!speakingSince || !synthesisSupported()) return false;
+  const s = window.speechSynthesis;
+  // Just queued: the engine may not report "speaking" yet. Later, trust the engine (onend can be lost).
+  return s.speaking || s.pending || Date.now() - speakingSince < 1500;
+}
+
 export function speak(text, { lang = 'en-IN', rate = 1, onEnd } = {}) {
   if (!synthesisSupported() || !text) { onEnd?.(); return; }
   window.speechSynthesis.cancel();
+  const seq = ++speechSeq;
+  speakingSince = Date.now();
   const u = new SpeechSynthesisUtterance(text);
   u.lang = lang;
   u.rate = rate;
   const voice = pickVoice(lang);
   if (voice) u.voice = voice;
   let done = false;
-  const finish = () => { if (!done) { done = true; onEnd?.(); } };
+  const finish = () => {
+    if (done) return;
+    done = true;
+    if (seq === speechSeq) speakingSince = 0;
+    onEnd?.();
+  };
   u.onend = finish;
   u.onerror = finish;
   window.speechSynthesis.speak(u);
 }
 
 export function stopSpeaking() {
+  speakingSince = 0;
+  speechSeq++;
   if (synthesisSupported()) window.speechSynthesis.cancel();
 }

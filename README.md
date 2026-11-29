@@ -21,7 +21,7 @@ Then open **http://localhost:3000** in **Chrome or Edge**. Those browsers suppor
 
 - **No API key is needed.** Extraction runs on the device, and the header shows *"Extraction: Local · AI key not set"*.
 - If you don't have Docker, run `node server.js` instead (Node 18+, no `npm install` needed).
-- To run the tests: `npm test` (129 tests, using Node's built-in test runner). To score the parser and the safety gate on 111 scripted dictations and 38 voice commands: `npm run eval` (see [Safety checks](#safety-checks)).
+- To run the tests: `npm test` (144 tests, using Node's built-in test runner). To score the parser and the safety gate on 111 scripted dictations and 38 voice commands: `npm run eval` (see [Safety checks](#safety-checks)).
 
 ## Try it in 60 seconds
 
@@ -34,6 +34,29 @@ Then open **http://localhost:3000** in **Chrome or Edge**. Those browsers suppor
 4. Say **"Confirm"** (or tap **Confirm & save**). You get a printable prescription, a copy-as-text version, and a **FHIR R4** export.
 
 On the review screen, try the **"Missing duration"** sample. The **Confirm** button stays disabled and the app asks *"Duration for Amoxicillin?"*. Saying *"Amoxicillin for five days"* fixes it, and saying *"Confirm"* saves it, all by voice.
+
+To skip the buttons altogether, turn on **🎙 Hands-free** in the top bar and say *"ClinVox, walk-in"*: see [Hands-free mode](#hands-free-mode).
+
+## Hands-free mode
+
+A doctor examining a patient, or a nurse taking vitals, should not have to touch a screen to start or finish a dictation. Turn on **🎙 Hands-free** in the top bar (or in **Settings**). That one click lets the browser ask for the microphone; after it, everything is by voice:
+
+| Say | Where | What happens |
+|---|---|---|
+| *"ClinVox, next patient"* (also "call next", "agla patient", "next patient pilavandi") | Doctor desk | Opens the next patient from the queue, exactly like **Call next patient**, and starts listening for the dictation. With nobody waiting it says *"Nobody is waiting"*. |
+| *"ClinVox, walk-in"* (also "new patient", "new consultation") | Doctor desk | Starts a walk-in consultation and listens. |
+| *"ClinVox, new patient"* (also "new intake", "naya patient", "kotha patient") | Nurse desk | Starts a patient intake and listens. |
+| *"ClinVox, print"* | Nurse desk | Prints the oldest prescription that is ready and not printed yet, then goes back to the desk. |
+| *"ClinVox"* alone | Either desk | Answers *"Yes?"* and takes one of the commands above without the wake word for the next 6 seconds. |
+| *"done"*, *"that's all"*, *"finish"*, *"end dictation"*, *"ho gaya"*, *"bas"*, *"aipoyindi"*, *"chaalu"*, *"inthe"* as the last words, or a pause of about 3.5 seconds | While dictating | Ends the dictation (the end phrase is not kept), structures it, reads it back and listens for commands. |
+| *"Save"*, *"Send"* and every other review command | Review screen | Exactly as without hands-free. Saving goes through the same safety gate: a blocked save asks the missing question and keeps listening. **Nothing is ever saved automatically.** After save, send or discard, the desk listens for "ClinVox" again. |
+| *"ClinVox, stop listening"* / *"ClinVox, hands-free off"* | Desk or review screen | Turns hands-free off. |
+
+- **The wake word comes first.** *"Next patient, please come in"* said to the patient does nothing. Speech recognition often hears "ClinVox" as "clin vox", "clean vox", "clinic vox", "clean box" or "klinvox", or writes it in Devanagari or Telugu script; all of these work.
+- **End words used as content don't end the dictation**: "chest x-ray done", "bukhar kam ho gaya", "Amlodipine chalu".
+- In hands-free mode the record is always read back (even with automatic read-back off in Settings) and the review screen keeps listening.
+- Only one microphone session is open at a time. The desk listener pauses while the tab is hidden and restarts by itself when Chrome ends a session. If the microphone is blocked or missing, hands-free turns itself off with a message; it also turns off after 30 minutes without a voice command.
+- It uses the same speech choice as the rest of the app (on-device when available, otherwise the browser's cloud speech if allowed in Settings), so it needs Chrome or Edge. With hands-free off, the app works exactly as before.
 
 ## Clinic workflow: nurse → queue → doctor → print
 
@@ -117,6 +140,7 @@ public/js/report.js    OPD summary and CSV export (no DOM, tested in Node)
 test/parser.test.js    parser, commands, history and FHIR tests in English, Hindi and Telugu
 test/server.test.js    server tests: AI proxy safety, clinic store, PIN, restart persistence
 test/features.test.js  unsure fields, voice-edit patches, OPD summary and CSV
+test/hands-free.test.js  wake phrases ("ClinVox, next patient") and end-of-dictation phrases in English, Hindi and Telugu
 test/safety-*.test.js  safety checks: dictation, drugs, commands, warnings, server gate, cross-module contract
 eval/                  npm run eval: scripted and held-out dictations, command cases, scoring harness
 ```
