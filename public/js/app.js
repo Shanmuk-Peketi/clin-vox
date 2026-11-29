@@ -1208,6 +1208,8 @@ function handleCommand(text) {
     default: {
       // Not a fixed command: read it like dictation ("BP 120 by 80", "temperature 101",
       // "diagnosis viral fever", "advice drink water", "cough for 3 days") and merge what it finds.
+      // parseCommand asks instead ("Amoxicillin 7: milligrams or days?"): change nothing, ask the doctor.
+      if (cmd.ask) { setCommandStatus(cmd.ask); speak(cmd.ask, { onEnd: maybeListenAgain }); return; }
       const extra = parseTranscript(text, { expectName: false });
       if (d.kind === 'intake') Object.assign(extra, { medications: [], diagnosis: '', advice: [], followUpDays: null });
       const p = extra.patient;
