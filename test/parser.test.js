@@ -215,7 +215,7 @@ test('Full Hindi consultation: findings, continue, follow-up in a month', () => 
   const r = parseTranscript('मोहन जी साठ साल पुरुष बीपी हाई है एम्लोडिपिन 5 mg रोज एक बार सुबह जारी रखें एक महीने बाद आइए');
   assert.deepEqual(who(r.patient), { name: 'Mohan', age: 60, sex: 'Male' });
   assert.deepEqual(r.findings, ['BP high']);
-  assert.deepEqual(meds(r), ['Amlodipine 5 mg | once daily | continue | ']);
+  assert.deepEqual(meds(r), ['Amlodipine 5 mg | once daily | continue | in the morning']);
   assert.equal(r.followUpDays, 30);
 });
 
@@ -383,4 +383,44 @@ test('Anything said on the review screen merges in: vitals replace old readings,
   assert.deepEqual(said('advice drink plenty of water').advice, ['Drink plenty of water']);
   const merged = mergeRecords(rec, said('BP 120 by 80'));
   assert.deepEqual(merged.findings, ['BP 120/80 mmHg', 'Temperature 100°F']);
+});
+
+// ---------- Nurse and doctor role-play cases, as Chrome writes them ----------
+test('Nurse intakes: BP "by" in Hindi/Telugu script, Telugu names, mixed languages', () => {
+  const hi = parseTranscript('मरीज का नाम सुनीता देवी है उम्र 35 साल महिला मोबाइल नंबर 9988776655 पेट दर्द और उल्टी दो दिन से बीपी 110 बाय 70 टेम्परेचर 99 वजन 58 किलो');
+  assert.deepEqual([hi.patient.name, hi.patient.age, hi.patient.phone], ['Sunita Devi', 35, '9988776655']);
+  assert.deepEqual(hi.findings, ['BP 110/70 mmHg', 'Temperature 99°F', 'Weight 58 kg']);
+  const te = parseTranscript('పేషెంట్ పేరు రవి వయసు 45 సంవత్సరాలు మగ జ్వరం దగ్గు మూడు రోజుల నుండి బీపీ 130 బై 80 టెంపరేచర్ 101');
+  assert.deepEqual(te.findings, ['BP 130/80 mmHg', 'Temperature 101°F']);
+  const sri = parseTranscript('శ్రీనివాస్ 35 ఏళ్ళు మగ కడుపు నొప్పి రెండు రోజుల నుండి వాంతులు బీపీ 120/80');
+  assert.equal(sri.patient.name, 'Srinivas');
+  assert.deepEqual(sri.complaints.map((c) => c.symptom), ['Abdominal pain', 'Vomiting']);
+  assert.deepEqual(parseTranscript('Mohan 58 male chest heaviness for one week').complaints.map((c) => c.symptom), ['Chest pain']);
+});
+
+test('Doctor prescriptions for different cases in three languages', () => {
+  const line = (m) => [m.drug, m.strength, m.unit, m.frequency, m.durationDays ?? (m.ongoing ? 'cont' : ''), m.instructions].filter((x) => x !== '' && x != null).join(' ');
+  const rx = (t) => parseTranscript(t, { expectName: false });
+  const uti = rx('diagnosis urinary tract infection. Ciprofloxacin 500 mg twice daily for 5 days, Paracetamol 650 SOS, drink 3 litres water daily');
+  assert.deepEqual(uti.medications.map(line), ['Ciprofloxacin 500 mg twice daily 5', 'Paracetamol 650 mg as needed (SOS)']);
+  const asthma = rx('Montelukast 10 mg at bedtime for 14 days, Salbutamol inhaler 2 puffs SOS');
+  assert.deepEqual(asthma.medications.map(line), ['Montelukast 10 mg at bedtime 14', 'Salbutamol 2 puffs as needed (SOS)']);
+  const htn = rx('Telmisartan 40 mg once daily in the morning continue');
+  assert.deepEqual(htn.medications.map(line), ['Telmisartan 40 mg once daily cont in the morning']);
+  const hinglish = rx('Paracetamol 650 din mein teen baar 3 din tak, Cetirizine 10 raat ko 5 din');
+  assert.deepEqual(hinglish.medications.map(line), ['Paracetamol 650 mg three times daily 3', 'Cetirizine 10 mg at bedtime 5']);
+  const ors = rx('ORS after every loose motion');
+  assert.deepEqual(ors.medications.map(line), ['ORS after every episode']);
+  for (const [t, dx] of [['डायग्नोसिस गैस्ट्राइटिस', 'Gastritis'], ['డయాగ్నోసిస్ హైపర్టెన్షన్', 'Hypertension'], ['डायग्नोसिस टाइफाइड', 'Typhoid'], ['డయాగ్నోసిస్ యూరినరీ ట్రాక్ట్ ఇన్ఫెక్షన్', 'Urinary tract infection'], ['डायग्नोसिस डेंगू', 'Dengue']]) {
+    assert.equal(rx(t).diagnosis, dx, t);
+  }
+  const te = rx('పారాసెటమాల్ 650 ఎంజి రోజుకి మూడు సార్లు మూడు రోజులు సెటిరిజిన్ 10 ఎంజి రాత్రి ఐదు రోజులు మూడు రోజుల తర్వాత రండి');
+  assert.deepEqual(te.medications.map(line), ['Paracetamol 650 mg three times daily 3', 'Cetirizine 10 mg at bedtime 5']);
+  assert.equal(te.followUpDays, 3);
+});
+
+test('Send / save words in Hindi and Telugu', () => {
+  const rec = parseTranscript('Patient Ravi, 30; Paracetamol 650 mg three times a day for 3 days');
+  for (const t of ['भेज दो', 'పంపండి', 'सेव करो', 'సేవ్ చేయండి', 'कन्फर्म करो']) assert.equal(parseCommand(t, rec).type, 'confirm', t);
+  for (const t of ['फिर से पढ़ो', 'మళ్ళీ చదవండి']) assert.equal(parseCommand(t, rec).type, 'readback', t);
 });

@@ -61,6 +61,11 @@ const KEYWORDS = keyed({
   'दवाई': 'davai', 'दवाइयां': 'davaiyan', 'दवाइयाँ': 'davaiyan', 'दवा': 'davai', 'मेडिसिन': 'medicine', 'प्रिस्क्रिप्शन': 'prescription', 'टाइम': 'time', 'वाली': 'vali',
   'మందులు': 'mandulu', 'మెడిసిన్': 'medicine', 'ప్రిస్క్రిప్షన్': 'prescription', 'టైమ్': 'time', 'టైం': 'time',
 
+  'बाय': 'by', 'बाई': 'by', 'బై': 'by', 'ओवर': 'over',
+  'भेज': 'send', 'भेजिए': 'send', 'भेजना': 'send', 'పంపండి': 'send', 'పంపు': 'send', 'పంపించండి': 'send', 'పంపిస్తున్నా': 'send',
+  'పొద్దున': 'podduna', 'పొద్దున్నే': 'poddunne', 'ఉదయం': 'udayam', 'సాయంత్రం': 'sayantram', 'शाम को': 'shaam',
+  'पढ़ो': 'read', 'पढ़ें': 'read', 'पढ़िए': 'read', 'చదవండి': 'read', 'చదువు': 'read', 'పఫ్స్': 'puffs', 'पफ': 'puffs', 'पफ्स': 'puffs', 'ఇన్హేలర్': 'inhaler', 'इनहेलर': 'inhaler',
+
   // voice commands on the review screen
   'कन्फर्म': 'confirm', 'कंफर्म': 'confirm', 'कनफर्म': 'confirm', 'सेव': 'save', 'डिस्कार्ड': 'discard', 'कैंसल': 'cancel', 'रद्द': 'radd',
   'रीड': 'read', 'बैक': 'back', 'रिमूव': 'remove', 'डिलीट': 'delete', 'हटाओ': 'hatao', 'हटा': 'hatao', 'हटाएं': 'hatao', 'हटा दो': 'hatao',
@@ -119,6 +124,26 @@ for (const entry of FORMULARY) {
     const s = skeleton(alias);
     if (s.length >= 4 && !DRUG_BY_SKELETON.has(s)) DRUG_BY_SKELETON.set(s, alias);
   }
+}
+
+// ---------- English medical words spoken in script ----------
+// "गैस्ट्राइटिस" -> "gaistraitis" -> "gastritis", "హైపర్టెన్షన్" -> "haipartenshan" -> "hypertension".
+const MEDICAL_WORDS = `gastritis gastroenteritis hypertension diabetes typhoid malaria dengue pneumonia bronchitis asthma migraine
+  allergy allergic infection arthritis acidity anaemia anemia thyroid hypothyroidism tonsillitis pharyngitis sinusitis
+  conjunctivitis dermatitis urinary tract viral bacterial fungal constipation jaundice hepatitis kidney stone cholesterol
+  syrup capsule injection ointment cream drops inhaler nebulization report profile lipid sugar pressure checkup
+  vertigo sprain fracture gastric ulcer eczema scabies psoriasis influenza covid tuberculosis bronchial wheezing`.split(/\s+/).filter(Boolean);
+const WORD_BY_SKELETON = new Map();
+for (const w of MEDICAL_WORDS) { const k = skeleton(w); if (k.length >= 3 && !WORD_BY_SKELETON.has(k)) WORD_BY_SKELETON.set(k, w); }
+// Long skeletons are distinctive; short ones (dengue "dng", typhoid "tfd") also need the same first
+// letter and a similar length, so ordinary Hindi / Telugu words are never replaced.
+function medicalWord(latin) {
+  const k = skeleton(latin);
+  const w = WORD_BY_SKELETON.get(k);
+  if (!w) return undefined;
+  if (k.length >= 4) return w;
+  const a = latin.replace(/^y(?=u)/, '');
+  return a[0] === w[0] && Math.abs(a.length - w.length) <= 3 ? w : undefined;
 }
 
 // ---------- letter-by-letter romanization ----------
@@ -180,6 +205,10 @@ function romanizeLetters(word) {
 }
 
 function romanizeWord(word) {
+  return romanizeWordRaw(word).replace(/^shr(?=[aeiou])/, (m) => (/[\u0C00-\u0C7F]/.test(word) ? 'sr' : m));
+}
+
+function romanizeWordRaw(word) {
   const k = key(word);
   if (k in KEYWORDS) return KEYWORDS[k];
   if (k in SOFT_NUMBERS) return SOFT_NUMBERS[k];
@@ -188,7 +217,9 @@ function romanizeWord(word) {
   const vocab = VOCAB_BY_KEY.get(loose(latin));
   if (vocab) return vocab;
   const drug = latin.length >= 5 ? DRUG_BY_SKELETON.get(skeleton(latin)) : undefined;
-  return drug || latin;
+  if (drug) return drug;
+  const medical = latin.length >= 5 ? medicalWord(latin) : undefined;
+  return medical || latin;
 }
 
 // Join number words into one value: "छह सौ पचास" = 650, "యాభై ఎనిమిది" = 58.
