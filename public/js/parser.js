@@ -86,6 +86,11 @@ export function normalizeText(input) {
   let t = ` ${romanizeIndic(String(input || ''))} `;
   t = t.replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/ /g, ' ').replace(/×/g, ' x ');
   t = t.replace(/[‐-―−]/g, '-');
+  // Thousands separators written by speech recognition ("60,000 units", "1,000 mg", Indian "1,00,000"):
+  // one number, not "60" followed by "000". Only digit groups with no space after the comma are joined,
+  // so a spoken list such as "500, 650" stays two numbers.
+  t = t.replace(/(?<![\d,.])(\d{1,2})((?:,\d{2})+),(\d{3})(?![\d,])/g, (m, a, b, c) => a + b.replace(/,/g, '') + c);
+  t = t.replace(/(?<![\d,.])(\d{1,3})((?:,\d{3})+)(?![\d,])/g, (m, a, b) => a + b.replace(/,/g, ''));
   t = t.replace(/\b(?:(?:a|one)\s+)?fortnight\b/gi, '2 weeks');
   t = t.replace(SPELLED_PATTERN_RE, (m, a, b, c) => [a, b, c].map((w) => SPELLED_DOSE[w.toLowerCase()]).join('-'));
   t = t.replace(EN_NUMBER_RE, (m) => String(wordsToNumber(m)));

@@ -148,3 +148,13 @@ test('stripEndPhrase keeps everything before the end phrase exactly as dictated'
   assert.deepEqual(stripEndPhrase(said), { text: said, ended: false });
   assert.deepEqual(stripEndPhrase(null), { text: '', ended: false });
 });
+
+// Speech recognition writes large numbers with thousands separators ("60,000 units", "1,000 mg").
+test('thousands separators are one number, a spoken list is not', async () => {
+  const { parseTranscript } = await import('../public/js/parser.js');
+  const med = (t) => parseTranscript(`Patient Arun, 50, ${t}`).medications[0];
+  assert.equal(med('Vitamin D3 60,000 units once weekly for 8 weeks').strength, 60000);
+  assert.equal(med('Paracetamol 1,000 mg twice daily for 3 days').strength, 1000);
+  assert.equal(med('Vitamin D3 1,00,000 units once').strength, 100000);
+  assert.equal(med('Paracetamol 500, no, 650 mg twice daily for 3 days').strength, 650);
+});
