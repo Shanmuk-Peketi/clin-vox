@@ -21,7 +21,7 @@ Then open **http://localhost:3000** in **Chrome or Edge**. Those browsers suppor
 
 - **No API key is needed.** Extraction runs on the device, and the header shows *"Extraction: Local · AI key not set"*.
 - If you don't have Docker, run `node server.js` instead (Node 18+, no `npm install` needed).
-- To run the tests: `npm test` (12 acceptance tests, using Node's built-in test runner).
+- To run the tests: `npm test` (54 tests, using Node's built-in test runner).
 
 ## Try it in 60 seconds
 
@@ -57,7 +57,7 @@ The queue and saved prescriptions live on the clinic's own ClinVox server (a Doc
 |---|---|
 | **Speak** | Live dictation with the browser's Web Speech API (`en-IN`, `hi-IN`, `te-IN`), push-to-talk with Space, or dictate into the text box with **Wispr Flow** or any other dictation tool. |
 | **Structure** | An **on-device parser** extracts the patient, complaints with their durations, findings (BP, sugar…), diagnosis, medicines (strength, unit, frequency, duration, SOS, instructions), advice and follow-up. It understands mixed speech ("do din se pet dard", "sugar levels ekkuva ga unnayi", "continue cheyyandi"), Indian prescription shorthand (OD/BD/TDS/QID/HS/SOS/AC/PC, `1-0-1`), common brand names (Dolo → Paracetamol, Pan → Pantoprazole) and self-corrections ("500, no, make it 650"). |
-| **Check** | Safety rules block saving until every medicine has a strength, unit, frequency and duration (or SOS/continue). Warnings flag units that weren't spoken, **unusual strengths** (e.g. "fifteen" heard as "fifty") and **sound-alike drugs** (Metformin ↔ Metronidazole). |
+| **Check** | Safety rules block saving an empty prescription (no medicines and no advice) and block saving until every medicine has a strength, unit, frequency and duration (or SOS/continue). Warnings flag units that weren't spoken, **unusual strengths** (e.g. "fifteen" heard as "fifty") and **sound-alike drugs** (Metformin ↔ Metronidazole). |
 | **Read back** | Speech synthesis reads a short summary and asks for anything missing ("Duration for Amoxicillin?"). Then it listens for a command. |
 | **Voice commands** | In English, Hindi or Telugu: "Save" / "Confirm", "Send" (nurse), "Same as last time", "BP 120 by 80", "temperature 101", "diagnosis viral fever", "advice …", "stop Amoxicillin", "give/start/add <any medicine>" (spelling mistakes from speech are matched to the drug list), "Amoxicillin for 5 days", "Change Paracetamol to 500 mg", "Add Cetirizine 10 mg at night for 5 days", "Remove Cetirizine", "Note: …", "Review in 1 week", "Read back", "Discard" (asks twice). "Don't confirm" never saves. With an AI key set, commands the on-device parser doesn't understand are sent (as text) to the AI model, which returns a checked JSON patch of the record. The AI can only edit fields: it can never confirm, save or discard. |
 | **Unsure fields** | With an AI key set, the model also lists fields it was unsure about (`missingOrUnclear`). They are highlighted in amber on the review screen until the doctor checks or edits them. |

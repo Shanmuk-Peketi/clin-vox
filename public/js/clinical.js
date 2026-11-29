@@ -280,7 +280,12 @@ export function validateRecord(record) {
   if (!str(p.name)) blocking.push({ field: 'patient.name', message: 'Patient name is missing', ask: 'What is the patient name?' });
   if (p.age == null || p.age === '') warnings.push({ field: 'patient.age', message: 'Age not given' });
   const meds = record.medications || [];
-  if (!meds.length) warnings.push({ field: 'medications', message: 'No medicines in this record' });
+  // An empty prescription is never saved: it needs at least one medicine, or advice when the doctor
+  // deliberately prescribes nothing (e.g. "rest and fluids, review in 2 days").
+  if (!meds.length) {
+    if ((record.advice || []).some((a) => str(a))) warnings.push({ field: 'medications', message: 'No medicines in this record (advice only)' });
+    else blocking.push({ field: 'medications', message: 'No medicines or advice yet', ask: 'Which medicines should I add?' });
+  }
 
   meds.forEach((m, i) => {
     const name = m.drug || `Medicine ${i + 1}`;

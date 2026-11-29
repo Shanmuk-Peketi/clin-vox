@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { parseTranscript } from '../public/js/parser.js';
-import { sanitizeRecord, applyRecordPatch, shiftFieldPaths, validateRecord } from '../public/js/clinical.js';
+import { sanitizeRecord, applyRecordPatch, shiftFieldPaths, validateRecord, buildReadBack } from '../public/js/clinical.js';
 import { summarizeDay, visitsToCsv, csvCell, CSV_COLUMNS } from '../public/js/report.js';
 
 test('missingOrUnclear is kept, validated and de-duplicated', () => {
@@ -92,4 +92,28 @@ test('CSV export: header, one row per visit, safe quoting', () => {
   assert.ok(lines[1].includes('Azithromycin 500 mg once daily 5 days'));
   assert.ok(lines[1].endsWith(',4'));
   assert.equal(lines.length, 3, 'header, one row, trailing newline');
+});
+
+test('an empty prescription is blocked; advice only is allowed', () => {
+  const empty = parseTranscript('Patient Gopal, 60');
+  const v = validateRecord(empty);
+  assert.equal(v.ok, false);
+  assert.ok(v.blocking.some((b) => b.field === 'medications'));
+  assert.equal(buildReadBack(empty, v).includes('Which medicines should I add?'), true);
+  const adviceOnly = parseTranscript('Patient Meena, 25, rest and drink plenty of fluids, review in 2 days');
+  assert.equal(adviceOnly.medications.length, 0);
+  assert.equal(validateRecord(adviceOnly).ok, true);
+});
+
+test('a common diagnosis said on its own is recognised, a symptom stays a complaint', () => {
+  const r = parseTranscript('Viral fever. Paracetamol 650 mg three times a day for five days, review in three days.', { expectName: false });
+  assert.equal(r.diagnosis, 'Viral fever');
+  assert.deepEqual(r.complaints, []);
+  assert.equal(r.medications[0].drug, 'Paracetamol');
+  assert.equal(parseTranscript('Patient Kumar, 50, BP 150/90, hypertension, Amlodipine 5 mg OD, continue').diagnosis, 'Hypertension');
+  assert.equal(parseTranscript('Patient Asha, 30, acute gastritis; Pantoprazole 40 mg OD before food for 14 days').diagnosis, 'Acute gastritis');
+  const symptom = parseTranscript('Patient Asha, 30, fever for 3 days, Paracetamol 650 mg SOS');
+  assert.equal(symptom.diagnosis, '');
+  assert.deepEqual(symptom.complaints.map((c) => [c.symptom, c.durationDays]), [['Fever', 3]]);
+  assert.equal(parseTranscript('Rajesh 42, cough for 3 days, impression URTI, Azithromycin 500 mg OD for 5 days').diagnosis, 'URTI');
 });
