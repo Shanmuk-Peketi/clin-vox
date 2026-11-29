@@ -1,19 +1,38 @@
-// ClinVox server: serves the web app and, only if an AI key is configured, proxies AI extraction.
+// VaaniScribe server: serves the web app and, only if an AI key is configured, proxies AI extraction.
 // Zero dependencies. Starts and works without any API key: the browser app falls back to its
 // on-device parser and shows "AI key not set".
 import http from 'node:http';
-import { readFile } from 'node:fs/promises';
-import { extname, resolve, sep } from 'node:path';
+import https from 'node:https';
+import { readFileSync } from 'node:fs';
+import { readFile, writeFile, rename, mkdir } from 'node:fs/promises';
+import { extname, resolve, sep, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { randomUUID, timingSafeEqual, createHash } from 'node:crypto';
 import { sanitizeRecord, FREQUENCIES } from './public/js/clinical.js';
 
 const ROOT = resolve(fileURLToPath(new URL('./public', import.meta.url)));
-const PORT = Number(process.env.PORT) || 3000;
+const PORT = Number(process.env.PORT ?? 3000); // PORT=0 picks a free port (used by the tests)
 const HOST = process.env.HOST || '0.0.0.0';
 const LLM_API_KEY = (process.env.LLM_API_KEY || process.env.OPENAI_API_KEY || '').trim();
 const LLM_BASE_URL = (process.env.LLM_BASE_URL || 'https://api.openai.com/v1').trim().replace(/\/+$/, '');
 const LLM_MODEL = (process.env.LLM_MODEL || 'gpt-4o-mini').trim();
-const VERSION = '0.1.0';
+const VERSION = '0.2.0';
+const RATE_LIMIT = Number(process.env.EXTRACT_RATE_LIMIT) || 30; // AI extractions per client per minute
+
+// A bad LLM_BASE_URL must not crash the server: AI stays off and the app uses its on-device parser.
+let LLM_HOST = null;
+try { LLM_HOST = new URL(LLM_BASE_URL).host; } catch { if (LLM_API_KEY) console.warn(`LLM_BASE_URL is not a valid URL (${LLM_BASE_URL}). AI extraction is off.`); }
+const AI_ENABLED = Boolean(LLM_API_KEY && LLM_HOST);
+
+// Clinic data (appointment queue + saved prescriptions) lives on this server, inside the clinic,
+// so the nurse's intake reaches the doctor's screen on another device. Nothing goes to a cloud.
+const DATA_DIR = resolve(process.env.DATA_DIR || fileURLToPath(new URL('./data', import.meta.url)));
+const DATA_FILE = join(DATA_DIR, 'clinic.json');
+// Optional PIN for the clinic data API. Strongly recommended when other devices on the network can reach this server.
+const CLINIC_PIN = String(process.env.CLINIC_PIN || '').trim();
+// Optional HTTPS: browsers only allow the microphone on other devices over HTTPS (localhost is exempt).
+const TLS_CERT = process.env.TLS_CERT || '';
+const TLS_KEY = process.env.TLS_KEY || '';
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -35,14 +54,15 @@ const SECURITY_HEADERS = {
 };
 
 const SYSTEM_PROMPT = `You turn an Indian outpatient doctor's spoken consultation summary into a structured record.
-The speech may mix English with Hindi or Telugu (for example "do din se pet dard", "sugar levels ekkuva ga unnayi", "continue cheyyandi").
+The speech may mix English with Hindi or Telugu, romanized (for example "do din se pet dard", "sugar levels ekkuva ga unnayi", "continue cheyyandi")
+or in Devanagari / Telugu script (for example "मरीज़ का नाम सुनीता", "రమేష్ గారు యాభై ఎనిమిది సంవత్సరాలు"). Write names in English letters.
 Return ONLY a JSON object with exactly these keys:
 {
-  "patient": {"name": string, "age": number|null, "sex": "Male"|"Female"|""},
+  "patient": {"name": string, "age": number|null, "sex": "Male"|"Female"|"Other"|""},
   "complaints": [{"symptom": string, "durationDays": number|null}],
   "findings": [string],
   "diagnosis": string,
-  "medications": [{"drug": string, "strength": number|null, "unit": "mg"|"mcg"|"g"|"ml"|"IU"|"sachet"|"", "frequency": one of ${JSON.stringify([...FREQUENCIES, ''])}, "asNeeded": boolean, "durationDays": number|null, "ongoing": boolean, "instructions": string}],
+  "medications": [{"drug": string, "strength": number|null, "unit": "mg"|"mcg"|"g"|"ml"|"IU"|"sachet"|"tablet"|"", "frequency": one of ${JSON.stringify([...FREQUENCIES, ''])}, "asNeeded": boolean, "durationDays": number|null, "ongoing": boolean, "instructions": string}],
   "advice": [string],
   "followUpDays": number|null
 }
@@ -55,23 +75,48 @@ Rules:
 - Convert weeks to days (x7) and months to days (x30).
 - NEVER invent values. If the doctor did not say a strength, unit, frequency or duration, use null or "".`;
 
+const httpError = (status, error, message) => Object.assign(new Error(message || error), { status, code: error });
+
 function send(res, status, body, type = 'application/json; charset=utf-8', extra = {}) {
   res.writeHead(status, { 'Content-Type': type, 'Cache-Control': 'no-store', ...SECURITY_HEADERS, ...extra });
-  res.end(typeof body === 'string' || Buffer.isBuffer(body) ? body : JSON.stringify(body));
+  res.end(res.req?.method === 'HEAD' ? undefined : (typeof body === 'string' || Buffer.isBuffer(body) ? body : JSON.stringify(body)));
 }
 
-function readBody(req, limit = 64 * 1024) {
+const BODY_LIMIT = 64 * 1024;
+function readBody(req, limit = BODY_LIMIT) {
   return new Promise((resolvePromise, reject) => {
+    if (Number(req.headers['content-length']) > limit) { req.resume(); reject(httpError(413, 'too_large', 'Request too large')); return; }
     let size = 0;
+    let tooLarge = false;
     const chunks = [];
     req.on('data', (c) => {
+      if (tooLarge) return; // keep draining so the 413 response can be delivered
       size += c.length;
-      if (size > limit) { reject(Object.assign(new Error('Request too large'), { status: 413 })); req.destroy(); return; }
+      if (size > limit) { tooLarge = true; chunks.length = 0; return; }
       chunks.push(c);
     });
-    req.on('end', () => resolvePromise(Buffer.concat(chunks).toString('utf8')));
+    req.on('end', () => (tooLarge ? reject(httpError(413, 'too_large', 'Request too large')) : resolvePromise(Buffer.concat(chunks).toString('utf8'))));
     req.on('error', reject);
   });
+}
+
+// The AI proxy spends the clinic's API key, so only this app may call it:
+// same-origin browsers only, JSON only (a cross-site form or text/plain post is refused), and rate limited.
+function checkSameOrigin(req) {
+  const origin = req.headers.origin;
+  if (!origin) return true; // same-origin fetches without Origin, curl, tests
+  try { return new URL(origin).host === req.headers.host; } catch { return false; }
+}
+
+const hits = new Map(); // client ip -> timestamps in the last minute
+function rateLimited(req) {
+  const ip = req.socket.remoteAddress || 'unknown';
+  const now = Date.now();
+  const recent = (hits.get(ip) || []).filter((t) => now - t < 60_000);
+  recent.push(now);
+  hits.set(ip, recent);
+  if (hits.size > 5000) for (const [k, v] of hits) if (!v.some((t) => now - t < 60_000)) hits.delete(k);
+  return recent.length > RATE_LIMIT;
 }
 
 function extractJson(content) {
@@ -83,7 +128,9 @@ function extractJson(content) {
 }
 
 // One call to any OpenAI-compatible chat API (OpenAI, Gemini's OpenAI endpoint, Groq, OpenRouter, a local server...).
-// Tries JSON mode first, then retries once without it.
+// Tries JSON mode first, then retries once without it, but only when the provider rejected the
+// request itself (HTTP 400: JSON mode unsupported) or replied with something that was not JSON.
+// A wrong key (401/403), unknown model (404) or quota (429) fails at once instead of doubling the calls.
 async function extractWithAI(transcript, today) {
   let lastError;
   for (const jsonMode of [true, false]) {
@@ -102,18 +149,169 @@ async function extractWithAI(transcript, today) {
         }),
         signal: AbortSignal.timeout(25000),
       });
-      if (!res.ok) throw new Error(`AI provider returned HTTP ${res.status}`);
+      if (!res.ok) throw Object.assign(new Error(`AI provider returned HTTP ${res.status}`), { providerStatus: res.status });
       const data = await res.json();
       return sanitizeRecord(extractJson(data?.choices?.[0]?.message?.content));
     } catch (err) {
       lastError = err;
+      const retryable = err.providerStatus === 400 || err instanceof SyntaxError || /not JSON/.test(err.message);
+      if (!retryable) break;
     }
   }
   throw lastError;
 }
 
+// ---------- clinic data store (one JSON file, written atomically) ----------
+let db = { appointments: [], visits: [] };
+let writing = Promise.resolve();
+
+async function loadDb() {
+  try {
+    const data = JSON.parse(await readFile(DATA_FILE, 'utf8'));
+    db = { appointments: Array.isArray(data.appointments) ? data.appointments : [], visits: Array.isArray(data.visits) ? data.visits : [] };
+  } catch (err) {
+    if (err.code !== 'ENOENT') console.error(`[data] could not read ${DATA_FILE}: ${err.message}. Starting empty; the old file is kept.`);
+    if (err.code !== 'ENOENT') { try { await rename(DATA_FILE, `${DATA_FILE}.corrupt-${Date.now()}`); } catch { /* ignore */ } }
+  }
+}
+
+function saveDb() {
+  const snapshot = JSON.stringify(db);
+  writing = writing.then(async () => {
+    await mkdir(DATA_DIR, { recursive: true });
+    const tmp = `${DATA_FILE}.${process.pid}.tmp`;
+    await writeFile(tmp, snapshot);
+    await rename(tmp, DATA_FILE);
+  }).catch((err) => console.error(`[data] could not save: ${err.message}`));
+  return writing;
+}
+
+const META = ['id', 'transcript', 'language', 'source', 'status', 'createdAt', 'confirmedAt', 'confirmedBy', 'editedAt', 'appointmentId'];
+function cleanVisit(raw, id) {
+  const r = sanitizeRecord(raw);
+  for (const k of META) if (raw[k] != null) r[k] = typeof raw[k] === 'number' ? raw[k] : String(raw[k]).slice(0, 20000);
+  r.id = id;
+  r.status = 'confirmed';
+  r.confirmedAt = Number(raw.confirmedAt) || Date.now();
+  return r;
+}
+
+const localDay = (t) => { const d = new Date(t); return `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`; };
+// waiting -> with-doctor -> ready (prescription back at the nurse desk) -> completed (printed, handed over).
+// 'done' is the older name for 'ready' and is still accepted.
+const APPT_STATUSES = new Set(['waiting', 'with-doctor', 'ready', 'done', 'completed', 'cancelled']);
+
+function newAppointment(raw) {
+  const r = sanitizeRecord(raw);
+  const now = Date.now();
+  const token = db.appointments.filter((a) => localDay(a.createdAt) === localDay(now)).length + 1;
+  return {
+    id: randomUUID(),
+    token,
+    status: 'waiting',
+    createdAt: now,
+    takenBy: String(raw.takenBy || 'nurse').slice(0, 80),
+    transcript: String(raw.transcript || '').slice(0, 20000),
+    language: String(raw.language || '').slice(0, 10),
+    patient: r.patient,
+    complaints: r.complaints,
+    findings: r.findings,
+    notes: r.notes,
+  };
+}
+
+function pinOk(req) {
+  if (!CLINIC_PIN) return true;
+  const given = createHash('sha256').update(String(req.headers['x-clinic-pin'] || '')).digest();
+  return timingSafeEqual(given, createHash('sha256').update(CLINIC_PIN).digest());
+}
+
+// Returns true when the request was handled.
+async function handleClinicApi(req, res, url) {
+  const parts = url.pathname.split('/').filter(Boolean); // ['api', 'appointments', ':id']
+  const kind = parts[1];
+  if (!['clinic', 'appointments', 'visits', 'import'].includes(kind)) return false;
+  if (!checkSameOrigin(req)) { send(res, 403, { error: 'forbidden_origin' }); return true; }
+  if (!pinOk(req)) { send(res, 401, { error: 'pin_required', message: 'Enter the clinic PIN.' }); return true; }
+  const write = req.method !== 'GET';
+  if (write && !/^application\/json\b/i.test(req.headers['content-type'] || '')) { send(res, 415, { error: 'json_required' }); return true; }
+  const body = async (limit) => {
+    const raw = await readBody(req, limit);
+    try { const v = JSON.parse(raw || '{}'); if (v && typeof v === 'object') return v; } catch { /* fall through */ }
+    throw httpError(400, 'bad_json');
+  };
+  const id = parts[2];
+
+  if (kind === 'clinic' && req.method === 'GET') {
+    // Open appointments plus the last 3 days, and saved prescriptions (newest 5000).
+    const since = Date.now() - 3 * 86400000;
+    send(res, 200, {
+      serverTime: Date.now(),
+      appointments: db.appointments.filter((a) => a.createdAt >= since || a.status === 'waiting' || a.status === 'with-doctor'),
+      visits: db.visits.slice(-5000),
+    });
+    return true;
+  }
+  if (kind === 'appointments' && req.method === 'POST' && !id) {
+    const appt = newAppointment(await body());
+    if (!appt.patient.name) { send(res, 400, { error: 'name_required', message: 'Patient name is required.' }); return true; }
+    db.appointments.push(appt);
+    await saveDb();
+    send(res, 201, appt);
+    return true;
+  }
+  if (kind === 'appointments' && req.method === 'PATCH' && id) {
+    const appt = db.appointments.find((a) => a.id === id);
+    if (!appt) { send(res, 404, { error: 'not_found' }); return true; }
+    const b = await body();
+    if (b.status != null) {
+      if (!APPT_STATUSES.has(b.status)) { send(res, 400, { error: 'bad_status' }); return true; }
+      appt.status = b.status;
+      if (b.status === 'with-doctor' && !appt.calledAt) appt.calledAt = Date.now();
+      if (b.status === 'ready' || b.status === 'done') appt.doneAt = Date.now();
+      if (b.status === 'completed') appt.completedAt = Date.now();
+      if (b.status === 'waiting') { delete appt.calledAt; }
+    }
+    if (b.visitId != null) appt.visitId = String(b.visitId).slice(0, 80);
+    if (b.printed) appt.printedAt = Date.now();
+    await saveDb();
+    send(res, 200, appt);
+    return true;
+  }
+  if (kind === 'visits' && req.method === 'PUT' && id) {
+    const visit = cleanVisit(await body(), id.slice(0, 80));
+    const at = db.visits.findIndex((v) => v.id === visit.id);
+    if (at >= 0) db.visits[at] = visit; else db.visits.push(visit);
+    await saveDb();
+    send(res, 200, visit);
+    return true;
+  }
+  if (kind === 'visits' && req.method === 'DELETE' && !id) {
+    db = { appointments: [], visits: [] };
+    await saveDb();
+    send(res, 200, { ok: true });
+    return true;
+  }
+  if (kind === 'import' && req.method === 'POST') {
+    // One-time move of visits saved in a browser (earlier versions) into the clinic store.
+    const b = await body(5 * 1024 * 1024);
+    let added = 0;
+    for (const v of Array.isArray(b.visits) ? b.visits : []) {
+      if (!v || typeof v !== 'object' || !v.id || db.visits.some((x) => x.id === String(v.id))) continue;
+      db.visits.push(cleanVisit(v, String(v.id).slice(0, 80)));
+      added++;
+    }
+    if (added) await saveDb();
+    send(res, 200, { added });
+    return true;
+  }
+  send(res, 405, { error: 'method_not_allowed' });
+  return true;
+}
+
 async function serveStatic(pathname, res) {
-  let rel = decodeURIComponent(pathname);
+  let rel;
+  try { rel = decodeURIComponent(pathname); } catch { return send(res, 400, 'Bad request', 'text/plain; charset=utf-8'); }
   if (rel.endsWith('/')) rel += 'index.html';
   const file = resolve(ROOT, `.${rel}`);
   if (file !== ROOT && !file.startsWith(ROOT + sep)) return send(res, 403, 'Forbidden', 'text/plain; charset=utf-8');
@@ -125,7 +323,7 @@ async function serveStatic(pathname, res) {
   }
 }
 
-const server = http.createServer(async (req, res) => {
+const handler = async (req, res) => {
   const url = new URL(req.url, 'http://localhost');
   try {
     if (req.method === 'GET' && url.pathname === '/healthz') return send(res, 200, 'ok', 'text/plain; charset=utf-8');
@@ -133,17 +331,26 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && url.pathname === '/api/config') {
       return send(res, 200, {
         version: VERSION,
-        llmEnabled: Boolean(LLM_API_KEY),
-        model: LLM_API_KEY ? LLM_MODEL : null,
-        provider: LLM_API_KEY ? new URL(LLM_BASE_URL).host : null,
-        message: LLM_API_KEY ? `AI extraction on (${LLM_MODEL})` : 'AI key not set: using the on-device parser',
+        llmEnabled: AI_ENABLED,
+        model: AI_ENABLED ? LLM_MODEL : null,
+        provider: AI_ENABLED ? LLM_HOST : null,
+        message: AI_ENABLED ? `AI extraction on (${LLM_MODEL})` : 'AI key not set: using the on-device parser',
+        clinicStore: true,
+        pinRequired: Boolean(CLINIC_PIN),
       });
     }
 
+    if (url.pathname.startsWith('/api/') && (await handleClinicApi(req, res, url))) return undefined;
+
     if (req.method === 'POST' && url.pathname === '/api/extract') {
-      if (!LLM_API_KEY) return send(res, 501, { error: 'key_not_set', message: 'AI key not set. The app uses its on-device parser instead.' });
+      if (!checkSameOrigin(req)) return send(res, 403, { error: 'forbidden_origin', message: 'Only the VaaniScribe app may call this endpoint.' });
+      if (!/^application\/json\b/i.test(req.headers['content-type'] || '')) return send(res, 415, { error: 'json_required', message: 'Send Content-Type: application/json.' });
+      if (!AI_ENABLED) return send(res, 501, { error: 'key_not_set', message: 'AI key not set. The app uses its on-device parser instead.' });
+      if (rateLimited(req)) return send(res, 429, { error: 'rate_limited', message: 'Too many requests. The app uses its on-device parser meanwhile.' }, undefined, { 'Retry-After': '60' });
+      const raw = await readBody(req); // a 413 is thrown to the handler below
       let payload;
-      try { payload = JSON.parse((await readBody(req)) || '{}'); } catch { return send(res, 400, { error: 'bad_json' }); }
+      try { payload = JSON.parse(raw || '{}'); } catch { return send(res, 400, { error: 'bad_json' }); }
+      if (!payload || typeof payload !== 'object') return send(res, 400, { error: 'bad_json' });
       const transcript = typeof payload.transcript === 'string' ? payload.transcript.trim() : '';
       if (!transcript || transcript.length > 5000) return send(res, 400, { error: 'transcript_required', message: 'Send a transcript of 1 to 5000 characters.' });
       const today = /^\d{4}-\d{2}-\d{2}$/.test(payload.today || '') ? payload.today : new Date().toISOString().slice(0, 10);
@@ -152,20 +359,28 @@ const server = http.createServer(async (req, res) => {
         return send(res, 200, { source: 'ai', model: LLM_MODEL, record });
       } catch (err) {
         console.error(`[extract] AI unavailable: ${err.message}`); // never log the transcript
-        return send(res, 502, { error: 'ai_unavailable', message: err.message });
+        return send(res, 502, { error: 'ai_unavailable', message: 'The AI provider did not answer. The app uses its on-device parser instead.' });
       }
     }
 
     if (req.method === 'GET' || req.method === 'HEAD') return serveStatic(url.pathname, res);
     return send(res, 405, { error: 'method_not_allowed' });
   } catch (err) {
-    return send(res, err.status || 500, { error: 'server_error', message: err.message });
+    if (err.status) return send(res, err.status, { error: err.code || 'error', message: err.message });
+    console.error(`[server] ${err.stack || err.message}`);
+    return send(res, 500, { error: 'server_error', message: 'Something went wrong on the server.' });
   }
-});
+};
+
+const server = TLS_CERT && TLS_KEY
+  ? https.createServer({ cert: readFileSync(TLS_CERT), key: readFileSync(TLS_KEY) }, handler)
+  : http.createServer(handler);
+await loadDb();
 
 server.listen(PORT, HOST, () => {
-  console.log(`ClinVox ${VERSION} running at http://localhost:${PORT}`);
-  console.log(LLM_API_KEY ? `AI extraction: on (${LLM_MODEL} via ${new URL(LLM_BASE_URL).host})` : 'AI extraction: key not set, using the on-device parser (this is fine).');
+  console.log(`VaaniScribe ${VERSION} running at ${TLS_CERT && TLS_KEY ? 'https' : 'http'}://localhost:${server.address().port}`);
+  console.log(`Clinic data: ${DATA_FILE}${CLINIC_PIN ? ' (PIN protected)' : ' (no PIN set: set CLINIC_PIN if other devices can reach this server)'}`);
+  console.log(AI_ENABLED ? `AI extraction: on (${LLM_MODEL} via ${LLM_HOST})` : 'AI extraction: key not set, using the on-device parser (this is fine).');
 });
 
 for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => server.close(() => process.exit(0)));

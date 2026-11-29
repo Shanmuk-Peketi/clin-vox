@@ -83,13 +83,14 @@ export function normalizeUnit(u) {
 
 export function emptyRecord() {
   return {
-    patient: { name: '', age: null, sex: '' },
+    patient: { name: '', age: null, sex: '', phone: '' },
     complaints: [],
     findings: [],
     diagnosis: '',
     medications: [],
     advice: [],
     followUpDays: null,
+    notes: '',
   };
 }
 
@@ -109,7 +110,8 @@ export function sanitizeRecord(raw) {
   r.patient.name = str(p.name);
   r.patient.age = num(p.age);
   const sex = str(p.sex).toLowerCase();
-  r.patient.sex = sex.startsWith('m') ? 'Male' : sex.startsWith('f') ? 'Female' : '';
+  r.patient.sex = sex.startsWith('m') ? 'Male' : sex.startsWith('f') ? 'Female' : sex.startsWith('o') ? 'Other' : '';
+  r.patient.phone = normalizePhone(p.phone);
   r.complaints = arr(raw.complaints)
     .map((c) => (typeof c === 'string' ? { symptom: c, durationDays: null } : { symptom: str(c?.symptom), durationDays: num(c?.durationDays ?? c?.duration_days) }))
     .filter((c) => c.symptom);
@@ -131,7 +133,53 @@ export function sanitizeRecord(raw) {
     .filter((m) => m.drug);
   r.advice = arr(raw.advice).map(str).filter(Boolean);
   r.followUpDays = num(raw.followUpDays ?? raw.follow_up_days);
+  r.notes = str(raw.notes);
   return applyUnitAssumptions(r);
+}
+
+// ---------- patients and history ----------
+/** Indian mobile number as 10 digits ("+91 98765-43210" -> "9876543210"), or ''. */
+export function normalizePhone(v) {
+  const d = String(v ?? '').replace(/\D/g, '').replace(/^(?:91|0)(?=[6-9]\d{9}$)/, '');
+  return /^[6-9]\d{9}$/.test(d) ? d : '';
+}
+
+const normName = (n) => str(n).toLowerCase().replace(/[^a-z\u0900-\u097f\u0c00-\u0c7f]+/g, ' ').trim();
+
+/**
+ * Is `item` (a visit or an appointment) the same patient as `patient`?
+ * Same phone number, or the same name with an age within 2 years (ages are often approximate).
+ */
+export function samePatient(patient, item) {
+  const a = patient || {};
+  const b = item?.patient || {};
+  const pa = normalizePhone(a.phone);
+  const pb = normalizePhone(b.phone);
+  if (pa && pb) return pa === pb;
+  if (!normName(a.name) || normName(a.name) !== normName(b.name)) return false;
+  if (a.age == null || b.age == null || a.age === '' || b.age === '') return true;
+  return Math.abs(Number(a.age) - Number(b.age)) <= 2;
+}
+
+/**
+ * The patient's history, newest first.
+ * prescriptions: confirmed visits. intakes: earlier nurse intakes (vitals, complaints) for patients
+ * who never got a prescription saved. suggestions: medicines from the latest prescription that the
+ * current record does not have yet, so the doctor can continue them with one tap or "same as last time".
+ */
+export function patientHistory(patient, visits = [], appointments = [], { excludeVisitId, excludeAppointmentId, current } = {}) {
+  const when = (x) => x.confirmedAt || x.createdAt || 0;
+  const prescriptions = visits
+    .filter((v) => v.id !== excludeVisitId && samePatient(patient, v))
+    .sort((x, y) => when(y) - when(x));
+  const intakes = appointments
+    .filter((a) => a.id !== excludeAppointmentId && samePatient(patient, a) && !prescriptions.some((v) => v.appointmentId === a.id))
+    .sort((x, y) => when(y) - when(x));
+  const have = new Set((current?.medications || []).map((m) => str(m.drug).toLowerCase()));
+  const suggestions = (prescriptions[0]?.medications || [])
+    .filter((m) => m.drug && !have.has(m.drug.toLowerCase()))
+    .map((m) => ({ ...m }));
+  return { prescriptions, intakes, suggestions, isNew: !prescriptions.length && !intakes.length };
 }
 
 // If a strength was spoken without a unit but matches a common strength of a known drug,

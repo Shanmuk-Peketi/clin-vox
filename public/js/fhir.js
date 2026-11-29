@@ -21,7 +21,11 @@ const TIMING = {
   'once (stat)': { count: 1 },
 };
 
-const GENDER = { Male: 'male', Female: 'female' };
+const GENDER = { Male: 'male', Female: 'female', Other: 'other' };
+// UCUM codes for dose units, so receiving systems can read the quantity.
+const UCUM = { mg: 'mg', mcg: 'ug', g: 'g', ml: 'mL', IU: '[iU]' };
+// Calendar date in local time (toISOString() gives the UTC date: a day early in India before 05:30).
+const localDay = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 
 export function toFhirBundle(record, settings = {}) {
   const when = new Date(record.confirmedAt || Date.now());
@@ -64,7 +68,7 @@ export function toFhirBundle(record, settings = {}) {
         code: { text: c.symptom },
         subject: { reference: patientUrl },
         encounter: { reference: encounterUrl },
-        ...(c.durationDays ? { onsetDateTime: addDays(when, -Number(c.durationDays)).toISOString().slice(0, 10) } : {}),
+        ...(c.durationDays ? { onsetDateTime: localDay(addDays(when, -Number(c.durationDays))) } : {}),
       },
     });
   }
@@ -97,7 +101,7 @@ export function toFhirBundle(record, settings = {}) {
       text: [formatDose(m), formatFrequency(m), formatDuration(m), m.instructions].filter((x) => x && x !== '—').join(', '),
       ...(Object.keys(repeat).length ? { timing: { repeat } } : {}),
       ...(m.asNeeded ? { asNeededBoolean: true } : {}),
-      ...(m.strength != null ? { doseAndRate: [{ doseQuantity: { value: Number(m.strength), unit: m.unit || undefined } }] } : {}),
+      ...(m.strength != null ? { doseAndRate: [{ doseQuantity: { value: Number(m.strength), ...(m.unit ? { unit: m.unit } : {}), ...(UCUM[m.unit] ? { system: 'http://unitsofmeasure.org', code: UCUM[m.unit] } : {}) } }] } : {}),
       ...(m.instructions ? { additionalInstruction: [{ text: m.instructions }] } : {}),
     };
     entries.push({

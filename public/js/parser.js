@@ -2,7 +2,8 @@
 // Turns a spoken consultation summary in English, Hindi + English or Telugu + English
 // into a structured record that the doctor reviews before anything is saved.
 
-import { FORMULARY, emptyRecord, applyUnitAssumptions, normalizeUnit } from './clinical.js';
+import { FORMULARY, emptyRecord, applyUnitAssumptions, normalizeUnit, normalizePhone } from './clinical.js';
+import { romanizeIndic, skeleton } from './translit.js';
 
 // ---------- vocabulary ----------
 const DAY_UNITS = 'days?|din|dino|dinon|roju|rojulu|rojula';
@@ -56,7 +57,7 @@ function wordsToNumber(phrase) {
 }
 
 export function normalizeText(input) {
-  let t = ` ${String(input || '')} `;
+  let t = ` ${romanizeIndic(String(input || ''))} `;
   t = t.replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/ /g, ' ').replace(/×/g, ' x ');
   t = t.replace(EN_NUMBER_RE, (m) => String(wordsToNumber(m)));
   t = t.replace(IN_NUMBER_RE, (m, w, unit) => `${IN_NUMBERS[w.toLowerCase()]} ${unit}`);
@@ -148,6 +149,35 @@ export function parseMedication(entry, spoken, segment) {
   return med;
 }
 
+// ---------- fuzzy drug names ----------
+// Speech recognition often misspells drug names ("citrizine", "amoxicilin", "paracitamol").
+// A word matches a formulary name when its consonant skeleton is the same, or it is within a small
+// edit distance (1 for short names, 2 for long ones). Short words never match, to avoid false hits.
+function editDistance(a, b) {
+  if (Math.abs(a.length - b.length) > 2) return 3;
+  let prev = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    const cur = [i];
+    for (let j = 1; j <= b.length; j++) cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    prev = cur;
+  }
+  return prev[b.length];
+}
+export function closeDrugName(word, name) {
+  const w = String(word || '').toLowerCase();
+  const n = String(name || '').toLowerCase();
+  if (w.length < 5 || n.length < 5 || !/^[a-z]+$/.test(w) || !/^[a-z]+$/.test(n)) return false;
+  if (w === n) return true;
+  const sw = skeleton(w);
+  if (sw.length >= 4 && sw === skeleton(n)) return true;
+  return editDistance(w, n) <= (n.length >= 8 ? 2 : 1);
+}
+const FUZZY_NAMES = FORMULARY.flatMap((entry) => [entry.name.toLowerCase(), ...entry.aliases].filter((a) => /^[a-z]+$/.test(a) && a.length >= 5).map((alias) => ({ alias, entry })));
+export function fuzzyFormulary(word) {
+  const hit = FUZZY_NAMES.find(({ alias }) => closeDrugName(word, alias));
+  return hit ? hit.entry : null;
+}
+
 // ---------- finding medicines in the transcript ----------
 const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const ALIAS_RES = FORMULARY
@@ -175,7 +205,15 @@ export function findMedicationMentions(text) {
   while ((u = UNKNOWN_DRUG_RE.exec(text))) {
     const word = u[1].toLowerCase();
     if (NON_DRUG_WORDS.has(word)) continue;
-    found.push({ index: u.index, end: u.index + u[1].length, entry: null, spoken: u[1] });
+    found.push({ index: u.index, end: u.index + u[1].length, entry: fuzzyFormulary(word), spoken: u[1] });
+  }
+  // Misspelled formulary names without a dose ("add citrizine at night").
+  const WORD_RE = /(?<![\w-])([a-z]{5,})(?![\w-])/gi;
+  let w;
+  while ((w = WORD_RE.exec(text))) {
+    if (NON_DRUG_WORDS.has(w[1].toLowerCase()) || found.some((f) => w.index >= f.index && w.index < f.end)) continue;
+    const entry = fuzzyFormulary(w[1]);
+    if (entry) found.push({ index: w.index, end: w.index + w[1].length, entry, spoken: w[1] });
   }
   found.sort((a, b) => a.index - b.index || b.end - a.end);
   const result = [];
@@ -188,7 +226,8 @@ export function findMedicationMentions(text) {
 }
 
 const MED_ATTR_TEST = /\d|\b(?:sos|prn|od|bd|bid|tds|tid|qid|hs|once|twice|thrice|daily|weekly|times|baar|sarlu|days?|weeks?|din|hafte|rojulu|after food|before food|khane|bhojanam|continue|jaari|jari|ongoing|no|nahi|nahin|kaadu|sorry|make it|stat|tablet|tab|cap|syrup|mg|ml|morning|night|episode|empty stomach|cheyyandi|karein|lena|lein)\b/i;
-const CLAUSE_SPLIT = /[;,]|\.\s+(?=[A-Za-z])/;
+// A full stop ends a clause, except after a title such as "Mr." or "Dr.".
+const CLAUSE_SPLIT = /[;,]|(?<!\b(?:mr|mrs|ms|dr|smt|shri|sri))\.\s+(?=[A-Za-z])/i;
 
 function splitMedicationSegment(seg) {
   const clauses = seg.split(CLAUSE_SPLIT);
@@ -250,6 +289,7 @@ function detectFindings(clause) {
   if ((m = clause.match(/\b(?:temp|temperature)\s*(?:is|was)?\s*(\d{2,3}(?:\.\d)?)\b/i))) out.push(`Temperature ${m[1]}°${Number(m[1]) > 45 ? 'F' : 'C'}`);
   if ((m = clause.match(/\b(?:spo2|sp o2|oxygen|saturation)\s*(?:is|was)?\s*(\d{2,3})\b/i))) out.push(`SpO2 ${m[1]}%`);
   if ((m = clause.match(/\b(?:pulse|heart rate)\s*(?:is|was)?\s*(\d{2,3})\b/i))) out.push(`Pulse ${m[1]}/min`);
+  if ((m = clause.match(/\b(?:weight|wt|vajan|vazan|baruvu)\s*(?:is|was)?\s*(\d{1,3}(?:\.\d)?)\s*(?:kg|kgs|kilo|kilos|kilograms?)?\b/i))) out.push(`Weight ${m[1]} kg`);
   return out;
 }
 
@@ -275,13 +315,14 @@ function detectSince(clause) {
   return null;
 }
 
-const NAME_PREFIX = /^(?:patient|pt|name|naam|peru)\b\.?\s*(?:name\s*)?(?:is|hai|:|-)?\s*/i;
+// "Patient Rajesh", "name is Rajesh", Hindi "patient ka naam Sunita (hai)", Telugu "patient peru Lakshmi".
+const NAME_PREFIX = /^(?:(?:patient|pt)\b\.?\s*(?:(?:ka|ki|ke)\s+)?(?:(?:name|naam|peru)\b\s*)?|(?:name|naam|peru)\b\s*)(?:is|hai|:|-)?\s*/i;
 const HONORIFIC_PRE = /^(?:mr|mrs|ms|miss|smt|shri|sri|shrimati|kumari|master|baby|dr)\.?\s+/i;
 const HONORIFIC_POST = /\s+(?:garu|gaaru|ji|jee|sir|madam|amma|anna|akka|bhai|bhaiya|behen|didi|aunty|uncle)$/i;
 const AGE_RE = new RegExp(`\\b(?:aged?\\s*(?:is|:)?\\s*)?(\\d{1,3})\\s*(?:${AGE_UNITS})\\b`, 'i');
 const AGE_PREFIX_RE = /\baged?\s*(?:is|:)?\s*(\d{1,3})\b/i;
 const SEX_WORDS = /\b(?:male|female|man|woman|lady|boy|girl|purush|mahila|aurat|ladka|ladki|abbayi|ammayi)\b/gi;
-const NOT_A_NAME = /^(?:and|aur|with|has|having|complains|c\/o|age|aged|years?|male|female|the|a|an|for|since|of|prescribe|start|give|review|patient|sugar|bp|levels?|no|yes|ok)$/i;
+const NOT_A_NAME = /^(?:and|temp|temperature|weight|wt|pulse|spo2|oxygen|height|mobile|phone|contact|advice|advise|diagnosis|dx|drink|note|notes|vitals|aur|with|has|having|complains|c\/o|age|aged|years?|male|female|the|a|an|for|since|of|prescribe|start|give|review|patient|sugar|bp|levels?|no|yes|ok|hai|ka|ki|ke|peru|naam)$/i;
 
 function detectSex(text) {
   if (/\b(?:female|woman|lady|girl|mahila|aurat|ladki|ammayi)\b/i.test(text)) return 'Female';
@@ -293,7 +334,6 @@ function detectSex(text) {
 
 function extractName(clause, hasPrefix) {
   let c = clause.replace(NAME_PREFIX, '').trim().replace(HONORIFIC_PRE, '');
-  if (!hasPrefix && (detectSymptoms(c).length || detectFindings(c).length)) return { name: '', age: null, rest: clause };
   const tokens = c.split(/\s+/);
   const nameTokens = [];
   let i = 0;
@@ -304,6 +344,12 @@ function extractName(clause, hasPrefix) {
     nameTokens.push(tok);
   }
   SEX_WORDS.lastIndex = 0;
+  // Speech often has no commas ("rajesh 42 saal male bukhar ..."). Words directly followed by an
+  // age are a name unless they are themselves a symptom ("fever 3 days").
+  const lead = nameTokens.join(' ');
+  const followedByAge = nameTokens.length > 0 && /^\d{1,3}$/.test(tokens[i] || '') && Number(tokens[i]) <= 120
+    && !detectSymptoms(lead).length && !detectFindings(lead).length;
+  if (!hasPrefix && !followedByAge && (detectSymptoms(c).length || detectFindings(c).length)) return { name: '', age: null, rest: clause };
   let name = nameTokens.join(' ').replace(HONORIFIC_POST, '').trim();
   if (/^(?:garu|gaaru|ji|jee)$/i.test(name)) name = '';
   let age = null;
@@ -316,7 +362,7 @@ function extractName(clause, hasPrefix) {
 
 const IGNORABLE = /^(?:prescribe[ds]?|start(?:ed)?|give|given|rx|medicines?|medications?|advised|advice|plan|treatment|tab|tablets?|caps?|take|and|aur|so|ok|okay)$/i;
 
-function parseHeader(header) {
+function parseHeader(header, expectName = true) {
   const patient = { name: '', age: null, sex: detectSex(header) };
   const complaints = [];
   const findings = [];
@@ -326,7 +372,7 @@ function parseHeader(header) {
   const clauses = header.split(CLAUSE_SPLIT).map((s) => s.trim()).filter(Boolean);
   clauses.forEach((raw, idx) => {
     let c = raw;
-    if (!patient.name) {
+    if (expectName && !patient.name) {
       const hasPrefix = NAME_PREFIX.test(c);
       if (hasPrefix || idx === 0) {
         const r = extractName(c, hasPrefix);
@@ -378,7 +424,11 @@ const FOLLOW_RES = [
   new RegExp(`\\b(\\d+(?:\\.\\d+)?)\\s*(${TIME_UNITS})\\s*(?:ke\\s+)?(?:baad|tarvata|taruvata|later)\\s*(?:review|follow[\\s-]?up|dikhayein|dikhaiye|dikhana|dikhao|aana|aaiye|aayiye|randi|raavali|ravali|come)?\\b`, 'i'),
 ];
 const REVIEW_IF_RE = /\b(?:review|come back|revisit)\s+(?:earlier\s+)?if\s+([^;,.]+)/i;
-const DIAGNOSIS_RE = /\b(?:diagnosis|dx|impression|provisional diagnosis|probable|likely|suspected|looks like)\s*(?:is|:|-|of)?\s*([a-z][a-z0-9 '/-]{2,48}?)\s*(?=[;,.]|$)/i;
+// The diagnosis ends at punctuation or, in unpunctuated speech, where the medicines start
+// ("diagnosis viral fever paracetamol 650 mg ...").
+const DX_STOP = ['prescribe[ds]?', 'rx', 'tab', 'tablets?', 'start', 'give', 'advice', 'medicines?',
+  ...FORMULARY.flatMap((e) => [e.name.toLowerCase(), ...e.aliases]).map(escapeRe)].join('|');
+const DIAGNOSIS_RE = new RegExp(`\\b(?:diagnosis|dx|impression|provisional diagnosis|probable|likely|suspected|looks like)\\s*(?:is|:|-|of)?\\s*([a-z][a-z0-9 '/-]{2,48}?)\\s*(?=[;,.]|$|\\s+(?:${DX_STOP})\\b|\\s+[a-z-]+\\s+\\d)`, 'i');
 const ADVICE_HINT = /\b(?:drink|water|fluids?|rest|avoid|steam|gargles?|diet|exercise|walk|sleep|salt|oily|spicy|fried|paani|pani|aaram|parhez|neellu|vishranti|warm|plenty|light food|soft diet|monitor|check sugar|check bp)\b/i;
 
 export function findFollowUp(text) {
@@ -406,11 +456,58 @@ function mergeDuplicateMedications(meds) {
   return out;
 }
 
+/**
+ * Merge a record parsed from extra dictation ("add more") into an existing record.
+ * New values win; nothing already there is removed. A medicine mentioned again is updated,
+ * a new one is appended. The name is only taken if the record has none yet.
+ */
+export function mergeRecords(base, extra) {
+  const out = JSON.parse(JSON.stringify(base));
+  const add = JSON.parse(JSON.stringify(extra || {}));
+  const p = add.patient || {};
+  out.patient = out.patient || { name: '', age: null, sex: '' };
+  if (p.name && !out.patient.name) out.patient.name = p.name;
+  if (p.age != null) out.patient.age = p.age;
+  if (p.sex) out.patient.sex = p.sex;
+  if (p.phone) out.patient.phone = p.phone;
+  out.complaints = out.complaints || [];
+  for (const c of add.complaints || []) {
+    const same = out.complaints.find((x) => x.symptom.toLowerCase() === c.symptom.toLowerCase());
+    if (!same) out.complaints.push(c);
+    else if (c.durationDays != null) same.durationDays = c.durationDays;
+  }
+  // A new reading of the same vital replaces the old one ("BP 120/80" replaces "BP 130/80").
+  const vitalKey = (f) => String(f).toLowerCase().split(/\s(?=\d|normal|high|low)/)[0].trim();
+  out.findings = [...(out.findings || [])];
+  for (const f of add.findings || []) {
+    const i = out.findings.findIndex((x) => vitalKey(x) === vitalKey(f));
+    if (i >= 0) out.findings[i] = f; else if (!out.findings.includes(f)) out.findings.push(f);
+  }
+  if (add.diagnosis) out.diagnosis = add.diagnosis;
+  out.medications = mergeDuplicateMedications([...(out.medications || []), ...(add.medications || [])]);
+  out.advice = [...new Set([...(out.advice || []), ...(add.advice || [])])];
+  if (add.followUpDays != null) out.followUpDays = add.followUpDays;
+  return out;
+}
+
+const PHONE_RE = /(?:\b(?:phone|mobile|contact|cell)\s*(?:number|no\.?)?\s*(?:is|:)?\s*)?((?:\+?91[\s-]?)?\b[6-9]\d{4}[\s-]?\d{5})\b/i;
+
 // ---------- main entry point ----------
-export function parseTranscript(transcript) {
+/**
+ * expectName: false when the patient is already known (voice commands, "add more"), so the first
+ * words ("advice drink water", "temperature 101") are never taken as a name.
+ */
+export function parseTranscript(transcript, { expectName = true } = {}) {
   const record = emptyRecord();
   let text = normalizeText(transcript);
   if (!text) return record;
+
+  // Mobile number first, so its digits are never read as an age or a dose.
+  const phone = text.match(PHONE_RE);
+  if (phone) {
+    record.patient.phone = normalizePhone(phone[1]);
+    text = text.replace(phone[0], ' , ');
+  }
 
   const fu = findFollowUp(text);
   if (fu) {
@@ -431,8 +528,8 @@ export function parseTranscript(transcript) {
 
   const mentions = findMedicationMentions(text);
   const header = text.slice(0, mentions.length ? mentions[0].index : text.length);
-  const h = parseHeader(header);
-  record.patient = h.patient;
+  const h = parseHeader(header, expectName);
+  record.patient = { ...h.patient, phone: record.patient.phone || '' };
   record.complaints = h.complaints;
   record.findings = h.findings;
 
@@ -445,7 +542,7 @@ export function parseTranscript(transcript) {
   });
   record.medications = mergeDuplicateMedications(meds);
 
-  for (const l of leftovers) if (ADVICE_HINT.test(l)) advice.push(sentence(l));
+  for (const l of leftovers) if (ADVICE_HINT.test(l)) advice.push(sentence(l.replace(/^\s*(?:advice|advise[sd]?|salah|salaha)\s*(?:is|:|-)?\s*/i, '')));
   record.advice = [...new Set(advice)];
   return applyUnitAssumptions(record);
 }
@@ -457,7 +554,7 @@ function matchMedicationIndex(spoken, record) {
   for (let i = 0; i < meds.length; i++) {
     const entry = FORMULARY.find((f) => f.name === meds[i].drug);
     const names = [meds[i].drug.toLowerCase(), ...(entry ? entry.aliases : []), (meds[i].spoken || '').toLowerCase()];
-    if (words.some((w) => names.some((n) => n && (n === w || n.split(/[^a-z]+/).includes(w) || (w.length >= 5 && n.startsWith(w)))))) return i;
+    if (words.some((w) => names.some((n) => n && (n === w || n.split(/[^a-z]+/).includes(w) || (w.length >= 5 && n.startsWith(w)) || closeDrugName(w, n))))) return i;
   }
   return -1;
 }
@@ -473,24 +570,65 @@ function firstMissing(record, what) {
 export function parseCommand(rawText, record) {
   const t = normalizeText(rawText).toLowerCase();
   if (!t) return { type: 'unknown' };
-  if (/\b(?:confirm|confirmed|save it|save|sari confirm|haan confirm)\b/.test(t)) return { type: 'confirm' };
+  // "name is Ravi Kumar", "patient name Ravi Kumar": correct the name.
+  const nm = t.match(/^(?:the\s+)?(?:patient(?:'s)?\s+)?(?:name|naam|peru)\s+(?:is\s+|hai\s+)?([a-z][a-z .'-]{1,40}?)(?:\s+(?:hai|garu|ji))?$/);
+  if (nm) return { type: 'setName', name: nm[1].replace(/\b[a-z]/g, (c) => c.toUpperCase()).trim() };
+  // A note for the record: "note patient is a smoker", "नोट ...". Checked first so its text is not read as a command.
+  let m = t.match(/^(?:add\s+)?(?:a\s+)?notes?\s*(?:that|:|-)?\s+(.+)$/);
+  if (m) return { type: 'note', text: m[1].trim() };
+  // "don't confirm", "do not save", "confirm mat karo", "confirm nahi", "confirm vaddu": never a confirm.
+  if (/\b(?:don'?t|do not|not|never|mat|na|nahi|nahin)\s+(?:\w+\s+)?(?:confirm|save|send|print)\b|\b(?:confirm|save|send|print)\w*\s+(?:\w+\s+)?(?:mat|nahi|nahin|vaddu|kaadu|cheyyaku|cheyyakandi)\b/.test(t)) {
+    return { type: 'notConfirm' };
+  }
+  // "save and print", "print": save, then print the prescription.
+  if (/\b(?:print|save and print|confirm and print)\b/.test(t)) return { type: 'confirm', print: true };
+  if (/\b(?:confirm|confirmed|save it|save|send|send to doctor|sari confirm|haan confirm)\b/.test(t)) return { type: 'confirm' };
+  // Repeat the medicines from the patient's last prescription.
+  if (/\b(?:same as (?:last time|before|last visit)|repeat (?:the )?(?:last |previous |old )?(?:prescription|medicines?)|continue (?:all |the )?(?:previous|old|last|same) (?:medicines?|prescription)|(?:last|same) (?:davai|davaiyan|davaiyaan|dawai|dawaiyan|mandulu|medicines?)|last time (?:vali|wali|vali davai|wali dawai))\b/.test(t)) {
+    return { type: 'repeatLast' };
+  }
   if (/\b(?:discard|cancel|radd|vaddu)\b/.test(t)) return { type: 'discard' };
   if (/\b(?:read(?: it)? back|read again|repeat|phir se|malli)\b/.test(t)) return { type: 'readback' };
 
-  let m = t.match(/\b(?:remove|delete|drop|hatao|teeseyi)\s+([a-z][a-z +-]*)/);
+  m = t.match(/\b(?:remove|delete|drop|stop|discontinue|hatao|teeseyi)\s+([a-z][a-z +-]*)/);
   if (m) {
     const i = matchMedicationIndex(m[1], record);
     if (i >= 0) return { type: 'removeMed', index: i };
   }
-  m = t.match(/\b(?:add|also add|also give)\s+(.+)/);
+  // Hindi / Telugu put the verb last: "amoxicillin hatao", "amoxicillin teeseyi".
+  m = t.match(/^([a-z][a-z +-]*?)\s+(?:remove|delete|stop|hatao|teeseyi|band karo|band kar do|aapandi|apandi|aapeyandi)\b/);
   if (m) {
+    const i = matchMedicationIndex(m[1], record);
+    if (i >= 0) return { type: 'removeMed', index: i };
+  }
+  const ADD_VERB = /^(?:(?:please|ok|okay|and|also|then)\s+)*(?:add|also add|give|also give|start|prescribe|plus|one more(?: medicine)?|new medicine)\s+(?:(?:one more|another|a|the|tablet|tab|capsule|cap|syrup|medicine)\s+)*(.+)$/;
+  for (const re of [ADD_VERB, /^(.+?)\s+(?:add|also add)\s*(?:karo|karein|kar do|kijiye|cheyyi|cheyyandi|cheyandi)?$/]) {
+    m = t.match(re);
+    if (!m) continue;
     const parsed = parseTranscript(m[1]);
     if (parsed.medications.length) return { type: 'addMeds', meds: parsed.medications };
+    // Not in the drug list ("vitamin c 500 mg", "shelcal 500", "b complex"): the words before the
+    // dose or timing are the medicine's name. The review screen flags anything still missing.
+    const named = m[1].match(/^([a-z][a-z0-9 +-]*?)(?=\s+\d|\s+(?:once|twice|thrice|daily|weekly|at night|at bedtime|in the morning|morning|night|sos|as needed|for|before|after|od|bd|tds|tid|qid|hs|\d+-\d+-\d+)\b|$)/);
+    const name = named && named[1].trim();
+    if (name && name.length >= 2 && !/^(?:it|this|that|dose|medicine|tablet|days?)$/.test(name)) {
+      return { type: 'addMeds', meds: [applyUnitAssumptions({ medications: [parseMedication(null, name, m[1].slice(named[1].length))] }).medications[0]] };
+    }
   }
   const fu = findFollowUp(t);
   if (fu) return { type: 'followUp', days: fu.days };
 
-  m = t.match(/\b(?:change|make|set)\s+(?:the\s+)?(?:dose\s+(?:of\s+)?)?([a-z][a-z +-]*?)\s+(?:to|as)\s+(\d+(?:\.\d+)?)\s*(mg|mcg|gm|g|ml|iu)?\b/);
+  // A medicine already on the record, said again with new details: "paracetamol 500 mg twice daily for 5 days".
+  const restated = parseTranscript(t);
+  if (restated.medications.length === 1 && !/\b(?:add|give|start|prescribe|change|make|set)\b/.test(t)) {
+    const nm = restated.medications[0];
+    const i = matchMedicationIndex(nm.spoken || nm.drug, record);
+    const has = nm.strength != null || nm.frequency || nm.durationDays != null || nm.asNeeded || nm.ongoing || nm.instructions;
+    if (i >= 0 && has && (nm.strength != null || [nm.frequency, nm.durationDays, nm.instructions].filter((x) => x != null && x !== '').length > 1)) {
+      return { type: 'updateMed', index: i, med: nm };
+    }
+  }
+  m = t.match(/\b(?:change|make|set)\s+(?:the\s+)?(?:dose\s+(?:of\s+)?)?([a-z][a-z +-]*?)\s+(?:(?:to|as|into)\s+)?(\d+(?:\.\d+)?)\s*(mg|mcg|gm|g|ml|iu)?\b/);
   if (m) {
     let i = matchMedicationIndex(m[1], record);
     if (i < 0 && /^(?:it|dose|that|this)$/.test(m[1].trim()) && record.medications?.length) i = record.medications.length - 1;

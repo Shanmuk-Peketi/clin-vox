@@ -1,5 +1,7 @@
-// ClinVox: thin wrappers over the browser's Web Speech API.
-// Speech recognition: Chrome and Edge (the browser's speech service may process audio in the cloud).
+// VaaniScribe: thin wrappers over the browser's Web Speech API.
+// Speech recognition: Chrome and Edge. Where the browser supports on-device recognition
+// (SpeechRecognition.available / install / processLocally), audio never leaves the device;
+// otherwise the browser's speech service may process audio in the cloud.
 // Speech synthesis (read-back): runs locally in every modern browser.
 
 export function recognitionSupported() {
@@ -10,12 +12,40 @@ export function synthesisSupported() {
   return typeof window !== 'undefined' && 'speechSynthesis' in window;
 }
 
+const Recognition = () => (typeof window !== 'undefined' ? window.SpeechRecognition || window.webkitSpeechRecognition : null);
+
+/**
+ * Can this browser recognise `lang` on the device itself?
+ * Returns 'available' | 'downloadable' | 'downloading' | 'unavailable' | 'unsupported'.
+ */
+export async function onDeviceStatus(lang) {
+  const C = Recognition();
+  if (!C || typeof C.available !== 'function') return 'unsupported';
+  try {
+    return await C.available({ langs: [lang], processLocally: true });
+  } catch {
+    return 'unsupported';
+  }
+}
+
+/** Ask the browser to download the on-device language pack. Resolves true when installed. */
+export async function installOnDevice(lang) {
+  const C = Recognition();
+  if (!C || typeof C.install !== 'function') return false;
+  try {
+    return Boolean(await C.install({ langs: [lang], processLocally: true }));
+  } catch {
+    return false;
+  }
+}
+
 export class Listener {
-  constructor({ lang = 'en-IN', continuous = true, onStart, onInterim, onFinal, onEnd, onError } = {}) {
-    const Ctor = window.SpeechRecognition || window.webkitSpeechRecognition;
+  constructor({ lang = 'en-IN', continuous = true, processLocally = false, onStart, onInterim, onFinal, onEnd, onError } = {}) {
+    const Ctor = Recognition();
     this.rec = Ctor ? new Ctor() : null;
     this.active = false;
     if (!this.rec) return;
+    if (processLocally && 'processLocally' in this.rec) this.rec.processLocally = true;
     this.rec.lang = lang;
     this.rec.continuous = continuous;
     this.rec.interimResults = true;
@@ -59,6 +89,8 @@ export function speechErrorMessage(code) {
       return 'No microphone found.';
     case 'network':
       return 'The browser speech service is unreachable. Type, or dictate into the box with Wispr Flow.';
+    case 'language-not-supported':
+      return 'This language is not available for on-device speech yet. Type, use Wispr Flow, or allow cloud speech in Settings.';
     case 'aborted':
       return '';
     default:

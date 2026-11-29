@@ -15,4 +15,17 @@ services:
       LLM_API_KEY: "${LLM_API_KEY:-}"
       LLM_BASE_URL: "${LLM_BASE_URL:-https://api.openai.com/v1}"
       LLM_MODEL: "${LLM_MODEL:-gpt-4o-mini}"
+      EXTRACT_RATE_LIMIT: "${EXTRACT_RATE_LIMIT:-30}"
+      # Recommended when nurses and doctors use other devices on the clinic network:
+      CLINIC_PIN: "${CLINIC_PIN:-}"
+      # Optional HTTPS (needed for the microphone on other devices). Put cert.pem and key.pem in ./certs
+      # and uncomment the two lines below and the certs volume.
+      # TLS_CERT: /app/certs/cert.pem
+      # TLS_KEY: /app/certs/key.pem
+    volumes:
+      - vaaniscribe-data:/app/data
+      # - ./certs:/app/certs:ro
     restart: unless-stopped
+
+volumes:
+  vaaniscribe-data:

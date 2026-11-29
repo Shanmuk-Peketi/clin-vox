@@ -1,6 +1,7 @@
-// ClinVox: on-device storage. Visits never leave this browser.
-const VISITS_KEY = 'clinvox.visits.v1';
-const SETTINGS_KEY = 'clinvox.settings.v1';
+// VaaniScribe: on-device storage. Visits never leave this browser.
+const VISITS_KEY = 'vaaniscribe.visits.v1';
+const SETTINGS_KEY = 'vaaniscribe.settings.v1';
+const DRAFT_KEY = 'vaaniscribe.draft.v1';
 
 export const DEFAULT_SETTINGS = {
   clinicName: 'Demo Clinic',
@@ -10,6 +11,8 @@ export const DEFAULT_SETTINGS = {
   language: 'en-IN',
   autoReadBack: true,
   listenAfterReadBack: true,
+  // Use the browser's cloud speech service when on-device recognition is not available.
+  allowCloudSpeech: true,
 };
 
 function read(key, fallback) {
@@ -37,3 +40,14 @@ export const loadVisits = () => {
 export const saveVisits = (visits) => write(VISITS_KEY, visits);
 export const loadSettings = () => ({ ...DEFAULT_SETTINGS, ...read(SETTINGS_KEY, {}) });
 export const saveSettings = (settings) => write(SETTINGS_KEY, settings);
+
+// The unsaved draft survives a reload or a closed tab, so a consultation is never lost mid-review.
+export const loadDraft = () => {
+  const d = read(DRAFT_KEY, null);
+  return d && typeof d === 'object' && d.patient ? d : null;
+};
+export const saveDraft = (draft) => (draft ? write(DRAFT_KEY, draft) : clearDraft());
+export function clearDraft() {
+  try { window.localStorage.removeItem(DRAFT_KEY); } catch { /* storage blocked */ }
+  return true;
+}
