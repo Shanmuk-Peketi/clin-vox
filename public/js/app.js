@@ -1,11 +1,14 @@
 // ClinVox: app shell. Views: home → capture (speak) → review (check, voice commands) → prescription.
-import { parseTranscript, parseCommand, mergeRecords, normalizeText, findMedicationMentions, parseMedAttributes } from './parser.js';
+import { parseTranscript, parseCommand, mergeRecords, normalizeText, findMedicationMentions, parseMedAttributes, parseWake, stripEndPhrase } from './parser.js';
 import {
   validateRecord, buildReadBack, buildRxText, sanitizeRecord, applyUnitAssumptions, applyRecordPatch, shiftFieldPaths,
   FREQUENCIES, UNITS, formatDose, formatFrequency, formatDuration, formatDays, formatDate, addDays,
-  emptyRecord, patientHistory, normalizePhone,
+  emptyRecord, patientHistory, normalizePhone, pruneAcknowledgements, shiftAcknowledgements,
 } from './clinical.js';
-import { Listener, speak, stopSpeaking, recognitionSupported, synthesisSupported, speechErrorMessage, onDeviceStatus, installOnDevice } from './speech.js';
+import {
+  Listener, speak as speakNow, stopSpeaking, isSpeaking, recognitionsLive, recognitionSupported, synthesisSupported,
+  speechErrorMessage, onDeviceStatus, installOnDevice,
+} from './speech.js';
 import { toFhirBundle } from './fhir.js';
 import { loadSettings, saveSettings, loadDraft, saveDraft } from './store.js';
 import {
@@ -68,6 +71,18 @@ const state = {
   speech: { lang: '', status: 'unknown' },
   discardArmedUntil: 0,
   extracting: false,
+  // Hands-free mode (see "hands-free mode" below): the wake-word listener on the desk and its timers.
+  hf: {
+    wake: null, // the wake-word Listener while it runs
+    wakeLive: false, // it has actually started listening (the pulsing dot)
+    wakeStartedAt: 0,
+    backoff: 250, // restart delay after the browser ends the wake session on its own
+    resumeAt: 0,
+    awakeUntil: 0, // after "ClinVox" alone: one command without the wake word until then
+    lastActivity: Date.now(), // last voice command, for the 30-minute auto-off
+    dictation: null, // the hands-free dictation on the capture screen: { heard, startedAt }
+    idleWaitSince: 0,
+  },
 };
 state.draft = loadDraft();
 state.role = state.settings.role || null; // 'nurse' | 'doctor', remembered on this device
@@ -99,6 +114,7 @@ function persistDraft() {
 function show(view) {
   if (state.view === 'capture' && view !== 'capture') stopListening(true);
   if (view !== 'review') stopCommandListening();
+  state.hf.dictation = null; // a hands-free dictation belongs to the capture screen it started on
   state.view = view;
   for (const v of ['home', 'capture', 'review', 'rx']) {
     const el = $(`#view-${v}`);
@@ -111,6 +127,7 @@ function show(view) {
   // Move keyboard / screen-reader focus to the new screen's heading.
   const heading = $(`#view-${view} h1, #view-${view} h2`);
   if (heading) { heading.tabIndex = -1; heading.focus({ preventScroll: true }); }
+  syncWake(); // hands-free: the wake word is heard on the desk only
 }
 
 let toastTimer;
@@ -135,6 +152,253 @@ function renderBadges() {
     <span class="badge ${speech[0]}" title="${esc(speech[2])}">🎙 ${speech[1]}</span>
     <span class="badge ${ai ? 'badge-ai' : 'badge-local'}" title="${esc(state.config.message)}">🧠 Extraction: ${ai ? `AI · ${esc(state.config.model)}` : 'Local · AI key not set'}</span>
     <span class="badge ${ai ? 'badge-warn' : 'badge-local'}" title="${ai ? 'Records stay in the clinic (this ClinVox server). The transcript text, never audio, is sent to the AI model for extraction.' : 'Records stay in the clinic, on this ClinVox server. Nothing is sent to any cloud.'}">🔒 ${ai ? 'Records in the clinic · text sent to AI' : 'Records stay in the clinic'}</span>`;
+}
+
+// ---------- hands-free mode ----------
+// On the desk, one continuous recognition listens only for the wake word: "ClinVox, next patient" (doctor),
+// "ClinVox, new patient" (nurse). The command opens the patient and starts the dictation by itself; "done"
+// (or a pause) ends it, the record is structured and read back, and the review screen keeps listening for the
+// usual commands. "Save" still goes through the safety gate, and nothing is ever saved without it. After the
+// save the desk listens for the wake word again. Only one recognition is ever open at a time.
+const HF_SILENCE_MS = 3500; // a pause this long, after something was said, ends the dictation
+const HF_AWAKE_MS = 6000; // after "ClinVox" alone: one command without the wake word
+const HF_IDLE_OFF_MS = 30 * 60 * 1000; // hands-free turns itself off after 30 minutes without a voice command
+const HF_NOTHING_SAID_MS = 2 * 60 * 1000; // a dictation in which nothing is said gives up after this
+const HF_FATAL = new Set(['not-allowed', 'service-not-allowed', 'audio-capture', 'language-not-supported']);
+
+const handsFreeOn = () => Boolean(state.settings.handsFree) && micAvailable();
+
+// In hands-free mode a reply is never spoken into an open command microphone (it could hear "Say Save…").
+function speak(text, opts) {
+  if (state.command.listener && handsFreeOn()) stopCommandListening();
+  speakNow(text, opts);
+}
+
+function hfStatusText() {
+  if (!micAvailable()) return 'Hands-free · needs the live microphone (Chrome or Edge)';
+  if (document.hidden) return 'Hands-free · paused while this tab is hidden';
+  if (state.view === 'home') {
+    if (!state.role) return 'Hands-free · choose Nurse or Doctor first';
+    if (Date.now() < state.hf.awakeUntil) return 'Hands-free · yes? Say the command';
+    return state.role === 'nurse' ? 'Hands-free · say “ClinVox, new patient”' : 'Hands-free · say “ClinVox, next patient”';
+  }
+  if (state.view === 'capture') return 'Hands-free · dictating: say “done” when you finish';
+  if (state.view === 'review') return `Hands-free · say ${state.draft?.kind === 'intake' ? '“Send”' : '“Save”'}, a change, or “Read back”`;
+  return 'Hands-free · go back to the desk to use “ClinVox”';
+}
+
+function renderHandsFree() {
+  const on = Boolean(state.settings.handsFree);
+  $('#btn-handsfree')?.setAttribute('aria-pressed', String(on));
+  const box = $('#hf-status');
+  if (!box) return;
+  box.hidden = !on;
+  if (!on) return;
+  const text = hfStatusText();
+  const t = $('#hf-text');
+  if (t.textContent !== text) t.textContent = text; // aria-live: only real changes are announced
+  $('#hf-dot').classList.toggle('is-live', state.hf.wakeLive);
+}
+
+function setHandsFree(on, { reason = '' } = {}) {
+  const was = Boolean(state.settings.handsFree);
+  if (on && !micAvailable()) {
+    toast(recognitionSupported()
+      ? 'Hands-free needs live speech: allow cloud speech in Settings, or download on-device speech on the dictation screen.'
+      : 'Hands-free needs the live microphone: open ClinVox in Chrome or Edge.', 'warn');
+    on = false;
+  }
+  state.settings = { ...state.settings, handsFree: on };
+  saveSettings(state.settings);
+  state.hf.awakeUntil = 0;
+  if (on) {
+    state.hf.lastActivity = Date.now();
+    state.hf.backoff = 250;
+    state.hf.resumeAt = 0;
+    if (!was) {
+      toast(state.role === 'nurse'
+        ? 'Hands-free on. Say “ClinVox, new patient” to start and “done” to finish.'
+        : 'Hands-free on. Say “ClinVox, next patient” to start, “done” to finish, then “save”.', 'ok');
+      speak('Hands-free on.');
+    }
+  } else {
+    stopWake();
+    state.hf.dictation = null;
+    if (was && reason) toast(reason, 'warn');
+  }
+  renderHandsFree();
+  syncWake();
+}
+
+function handsFreeFatal(code) {
+  setHandsFree(false, { reason: `Hands-free turned off. ${speechErrorMessage(code) || code}` });
+}
+
+let wakeTimer = null;
+function scheduleWake(ms) {
+  clearTimeout(wakeTimer);
+  wakeTimer = setTimeout(syncWake, Math.max(0, ms));
+}
+
+// Start or stop the wake-word listener to match the screen: it runs only on the desk of a chosen role,
+// while the tab is visible and no other recognition is open.
+function syncWake() {
+  renderHandsFree();
+  const wanted = handsFreeOn() && state.view === 'home' && Boolean(state.role) && !document.hidden && !state.hf.switching;
+  if (!wanted) { stopWake(); return; }
+  if (state.hf.wake) return;
+  const wait = state.hf.resumeAt - Date.now();
+  if (wait > 0) { scheduleWake(wait); return; }
+  if (state.listener || state.command.listener || state.field?.listener) { scheduleWake(300); return; }
+  if (recognitionsLive() > 0) {
+    // A recognition that was just stopped is still closing. (If its end never arrives, go ahead after 4 s.)
+    if (!state.hf.idleWaitSince) state.hf.idleWaitSince = Date.now();
+    if (Date.now() - state.hf.idleWaitSince < 4000) { scheduleWake(250); return; }
+  }
+  state.hf.idleWaitSince = 0;
+  startWake();
+}
+
+function startWake() {
+  const listener = new Listener({
+    lang: state.language,
+    continuous: true,
+    processLocally: speechMode() === 'local',
+    onStart: () => {
+      if (state.hf.wake !== listener) return;
+      state.hf.wakeLive = true;
+      state.hf.wakeStartedAt = Date.now();
+      renderHandsFree();
+    },
+    onFinal: (t) => { if (state.hf.wake === listener) onWakeHeard(t); },
+    onError: (code) => { if (state.hf.wake === listener && HF_FATAL.has(code)) handsFreeFatal(code); },
+    onEnd: () => {
+      if (state.hf.wake !== listener) return; // stopped on purpose
+      // The browser ends continuous sessions on its own (silence, time limit, network): listen again,
+      // waiting a little longer each time a session ends quickly.
+      const quick = !state.hf.wakeLive || Date.now() - state.hf.wakeStartedAt < 3000;
+      state.hf.backoff = quick ? Math.min(8000, state.hf.backoff * 2) : 250;
+      state.hf.resumeAt = Date.now() + state.hf.backoff;
+      state.hf.wake = null;
+      state.hf.wakeLive = false;
+      syncWake();
+    },
+  });
+  state.hf.wake = listener;
+  state.hf.wakeStartedAt = Date.now();
+  if (!listener.start()) {
+    state.hf.wake = null;
+    state.hf.backoff = Math.min(8000, state.hf.backoff * 2);
+    state.hf.resumeAt = Date.now() + state.hf.backoff;
+    scheduleWake(state.hf.backoff);
+  }
+  renderHandsFree();
+}
+
+function stopWake() {
+  const l = state.hf.wake;
+  if (!l) return;
+  state.hf.wake = null;
+  state.hf.wakeLive = false;
+  l.abort();
+  renderHandsFree();
+}
+
+// Resolves once every recognition has really ended (stop and abort end them asynchronously).
+function waitForIdle(ms = 1500) {
+  return new Promise((resolve) => {
+    const t0 = Date.now();
+    const check = () => (recognitionsLive() === 0 || Date.now() - t0 > ms ? resolve() : setTimeout(check, 40));
+    check();
+  });
+}
+
+function onWakeHeard(text) {
+  const hit = parseWake(text, { role: state.role, awake: Date.now() < state.hf.awakeUntil });
+  if (!hit) return; // not said to ClinVox: ignored silently
+  state.hf.lastActivity = Date.now();
+  state.hf.awakeUntil = 0;
+  if (hit.intent === 'wake') {
+    state.hf.awakeUntil = Date.now() + HF_AWAKE_MS;
+    renderHandsFree();
+    setTimeout(renderHandsFree, HF_AWAKE_MS + 50);
+    speak('Yes?');
+    return;
+  }
+  runWakeIntent(hit.intent);
+}
+
+async function runWakeIntent(intent) {
+  renderHandsFree();
+  if (intent === 'off') {
+    setHandsFree(false);
+    toast('Hands-free off. Tap 🎙 Hands-free to turn it on again.', 'info');
+    speak('Hands-free off.');
+    return;
+  }
+  if (intent === 'print') { printNextReady(); return; }
+  if (intent === 'next' && !queueInfo().waiting.length) {
+    toast('Nobody is waiting.', 'info');
+    speak('Nobody is waiting.');
+    return;
+  }
+  // Close the wake microphone completely before the dictation opens its own.
+  state.hf.switching = true;
+  stopWake();
+  await waitForIdle();
+  state.hf.switching = false;
+  if (state.view !== 'home' || !handsFreeOn()) { syncWake(); return; }
+  if (intent === 'next') {
+    const next = queueInfo().waiting[0];
+    if (!next) { syncWake(); speak('Nobody is waiting.'); return; }
+    startConsult(next); // exactly what "Call next patient" does…
+    stopSpeaking(); // …then what "Dictate prescription" does
+    state.appendMode = true;
+    state.transcript = '';
+    show('capture');
+  } else if (intent === 'walkin') startNew();
+  else if (intent === 'intake') startIntake();
+  else { syncWake(); return; }
+  if (state.view === 'capture' && handsFreeOn()) startListening(); // as if the mic were tapped
+}
+
+// Nurse: "ClinVox, print" prints the oldest prescription that is ready and not printed yet.
+function printNextReady() {
+  const ready = state.appointments.filter((a) => isReady(a) && a.visitId && !a.printedAt).sort((a, b) => (a.doneAt || 0) - (b.doneAt || 0));
+  const a = ready[0];
+  if (!a) { toast('Nothing is ready to print.', 'info'); speak('Nothing is ready to print.'); return; }
+  toast(`🖨 Printing Token ${a.token}: ${a.patient?.name || ''}`, 'ok');
+  printFromDesk(a.id, { backToDesk: true });
+}
+
+// Hands-free dictation said nothing ("done" straight away, or a long silence): go back where it started.
+function nothingDictated() {
+  toast('Nothing was dictated.', 'info');
+  state.transcript = '';
+  if (state.appendMode && state.draft) {
+    state.appendMode = false;
+    show('review');
+    if (synthesisSupported()) readBack();
+    return;
+  }
+  show('home');
+  speak('Nothing was dictated.');
+}
+
+// Runs a few times a second while hands-free is on: keeps the right microphone open for the screen
+// (wake word on the desk, dictation on the capture screen, commands on the review screen).
+function handsFreeTick() {
+  if (!state.settings.handsFree) return;
+  renderHandsFree();
+  if (!micAvailable() || state.hf.switching) return;
+  if (state.view === 'home' && Date.now() - state.hf.lastActivity > HF_IDLE_OFF_MS) {
+    setHandsFree(false, { reason: 'Hands-free turned off after 30 minutes without a voice command. Tap 🎙 Hands-free to turn it on again.' });
+    return;
+  }
+  if (state.view === 'home') { syncWake(); return; }
+  if (document.hidden || recognitionsLive() > 0 || isSpeaking() || saving || state.extracting || state.command.busy || $('#dlg-settings').open) return;
+  if (state.view === 'capture' && state.hf.dictation && !state.listener) { startListening(); return; } // the browser ended it: go on
+  if (state.view === 'review' && state.draft && !state.command.listener && !state.field) listenForCommand();
 }
 
 // ---------- home ----------
@@ -619,49 +883,113 @@ function updateMicUI() {
 
 function startListening() {
   if (state.listener || !micAvailable()) return;
+  stopWake(); // hands-free: never two recognitions at once
   stopSpeaking();
   state.stopRequested = false;
+  state.silentStop = false;
+  // Hands-free: "done" at the end of what was said, or a pause after it, ends the dictation by itself.
+  // When the browser ends the session on its own, the hands-free tick starts listening again (same dictation).
+  if (handsFreeOn() && !state.hf.dictation) state.hf.dictation = { heard: false, auto: false, startedAt: Date.now() };
+  const dict = state.hf.dictation;
+  const hfActive = () => Boolean(dict) && state.hf.dictation === dict && handsFreeOn();
+  let silence = null;
+  let ending = false;
+  const endDictation = () => {
+    if (ending || !hfActive()) return;
+    ending = true;
+    dict.auto = true;
+    clearTimeout(silence);
+    stopListening();
+  };
+  const armSilence = (ms = HF_SILENCE_MS) => { clearTimeout(silence); silence = setTimeout(endDictation, ms); };
   state.listener = new Listener({
     lang: state.language,
     continuous: true,
     processLocally: speechMode() === 'local',
-    onStart: () => { state.listening = true; updateMicUI(); },
-    onInterim: (t) => { state.pendingInterim = t || ''; const el = $('#interim'); if (el) el.textContent = t; },
+    onStart: () => {
+      state.listening = true;
+      updateMicUI();
+      if (hfActive() && !ending) armSilence(dict.heard ? HF_SILENCE_MS : Math.max(0, dict.startedAt + HF_NOTHING_SAID_MS - Date.now()));
+    },
+    onInterim: (t) => {
+      state.pendingInterim = t || '';
+      const el = $('#interim');
+      if (el) el.textContent = t;
+      if (t && hfActive() && dict.heard && !ending) armSilence(); // still talking
+    },
     onFinal: (t) => {
       state.pendingInterim = '';
       const ta = $('#transcript');
-      const next = `${(ta ? ta.value : state.transcript).trim()} ${t.trim()}`.trim();
+      const before = (ta ? ta.value : state.transcript).trim();
+      let next = `${before} ${t.trim()}`.trim();
+      let ended = false;
+      if (hfActive()) {
+        state.hf.lastActivity = Date.now();
+        // A finished phrase follows a pause: "ho gaya" said on its own after one ends the dictation.
+        const end = stripEndPhrase(next, { pauseAt: before ? before.length + 1 : 0 });
+        if (end.ended) { next = end.text; ended = true; } else dict.heard = true;
+      }
       state.transcript = next;
       if (ta) ta.value = next;
       const el = $('#interim');
       if (el) el.textContent = '';
+      if (ended) endDictation();
+      else if (hfActive() && !ending) armSilence();
     },
     onEnd: () => {
+      clearTimeout(silence);
       const manual = state.stopRequested;
+      const silent = state.silentStop;
+      let pauseAt = 0;
       // Words still "in progress" when the mic was stopped are kept, not lost.
       if (state.pendingInterim) {
         const ta = $('#transcript');
-        state.transcript = `${(ta ? ta.value : state.transcript).trim()} ${state.pendingInterim.trim()}`.trim();
+        const before = (ta ? ta.value : state.transcript).trim();
+        if (before) pauseAt = before.length + 1;
+        state.transcript = `${before} ${state.pendingInterim.trim()}`.trim();
         if (ta) ta.value = state.transcript;
         state.pendingInterim = '';
         const el = $('#interim');
         if (el) el.textContent = '';
       }
+      const hfSession = Boolean(dict) && state.hf.dictation === dict;
+      let finished = manual;
+      if (hfSession && !silent) {
+        const end = stripEndPhrase(state.transcript, { pauseAt }); // "done" may have been among the last words
+        if (end.ended) {
+          state.transcript = end.text;
+          const ta = $('#transcript');
+          if (ta) ta.value = end.text;
+          finished = true;
+          dict.auto = true;
+        }
+      }
       state.listening = false;
       state.listener = null;
       state.stopRequested = false;
+      state.silentStop = false;
       updateMicUI();
-      if (manual && state.view === 'capture' && state.transcript.trim()) runExtraction();
+      if (hfSession && (finished || silent || state.view !== 'capture' || !handsFreeOn())) state.hf.dictation = null;
+      if (finished && state.view === 'capture' && state.transcript.trim()) runExtraction();
+      else if (finished && hfSession && dict.auto && state.view === 'capture') nothingDictated();
     },
-    onError: (code) => toast(speechErrorMessage(code), 'warn'),
+    onError: (code) => {
+      toast(speechErrorMessage(code), 'warn');
+      if (dict && HF_FATAL.has(code)) { state.hf.dictation = null; handsFreeFatal(code); }
+    },
   });
-  if (!state.listener.start()) { state.listener = null; toast('Could not start the microphone.', 'warn'); }
+  if (!state.listener.start()) {
+    state.listener = null;
+    if (dict && state.hf.dictation === dict) state.hf.dictation = null;
+    toast('Could not start the microphone.', 'warn');
+  }
 }
 
 // Works even if the mic has not reported "started" yet (a quick Space tap), so it never stays on.
 function stopListening(silent = false) {
   if (!state.listener) return;
   state.stopRequested = !silent;
+  state.silentStop = silent;
   state.listener.stop();
 }
 
@@ -677,7 +1005,8 @@ async function extract(text, opts = {}) {
     });
     if (res.ok) {
       const data = await res.json().catch(() => null);
-      if (data?.record && typeof data.record === 'object') return { record: sanitizeRecord(data.record), source: 'ai' };
+      // Only the doctor confirms safety warnings: an AI record never carries acknowledgements.
+      if (data?.record && typeof data.record === 'object') return { record: { ...sanitizeRecord(data.record), acknowledged: [] }, source: 'ai' };
       return { record: local, source: 'rules', note: 'AI returned no record: used the on-device parser.' };
     }
     const err = await res.json().catch(() => ({}));
@@ -708,7 +1037,7 @@ async function runExtraction() {
     if (note) toast(note, 'info');
     show('review');
     toast('Added to the record. Check the highlighted fields.', 'ok');
-    if (state.settings.autoReadBack && synthesisSupported()) readBack();
+    if ((state.settings.autoReadBack || handsFreeOn()) && synthesisSupported()) readBack();
     return;
   }
   const kind = state.flow === 'intake' ? 'intake' : 'consult';
@@ -717,7 +1046,7 @@ async function runExtraction() {
   state.draft = { ...extracted, id: newId(), kind, transcript: text, language: state.language, source, createdAt: Date.now(), status: 'draft' };
   if (note) toast(note, 'info');
   show('review');
-  if (state.settings.autoReadBack && synthesisSupported()) readBack();
+  if ((state.settings.autoReadBack || handsFreeOn()) && synthesisSupported()) readBack(); // hands-free: always
 }
 
 // ---------- review ----------
@@ -903,7 +1232,7 @@ function renderReview() {
     </div>` : '';
   const commands = intake
     ? ['Vitals: “BP 120 by 80”, “temperature 101”, “weight 60 kg”', 'Complaints: “cough for 3 days”', '“Note: allergic to penicillin”', '“Send” (to the doctor) · “Read back” · “Discard”', 'Say several things at once, then “send”']
-    : ['Say the whole prescription, then “save”', '“Save” · “Send to nurse”', '“Same as last time”', '“Diagnosis viral fever” · “BP 120 by 80”', '“Amoxicillin for 5 days”', '“Change Paracetamol to 500 mg”', '“Add Cetirizine 10 mg at night for 5 days”', '“Remove Cetirizine”', '“Note: recheck BP next visit”', '“Review in 1 week”', '“Read back” · “Discard”'];
+    : ['Say the whole prescription, then “save”', '“Save” · “Send to nurse”', '“Same as last time”', '“Diagnosis viral fever” · “BP 120 by 80”', '“Amoxicillin for 5 days”', '“Change Paracetamol to 500 mg”', '“Add Cetirizine 10 mg at night for 5 days”', '“Remove Cetirizine”', '“Yes” (keep a flagged medicine)', '“Note: recheck BP next visit”', '“Review in 1 week”', '“Read back” · “Discard”'];
   $('#view-review').innerHTML = `
     <div class="review-head">
       <div>${head}</div>
@@ -984,6 +1313,12 @@ function renderReview() {
         : `<button class="btn btn-success" id="btn-confirm" type="button">${d.editingId ? '✓ Save changes' : '✓ Save &amp; send to nurse'}</button>`}
     </div>`;
   bindReview();
+  $('#issues')?.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-ack]');
+    if (!b) return;
+    acknowledge([b.dataset.ack]);
+    updateIssues();
+  });
   updateIssues();
   updateCommandButton();
   $$('[data-suggest]').forEach((b) => {
@@ -998,7 +1333,7 @@ function renderReview() {
 function addSuggestions(meds) {
   const d = state.draft;
   if (!d || !meds.length) return '';
-  for (const m of meds) d.medications.push({ ...JSON.parse(JSON.stringify(m)), spoken: '', unitAssumed: false });
+  for (const m of meds) d.medications.push({ ...JSON.parse(JSON.stringify(m)), spoken: '', heardAs: '', unitAssumed: false });
   renderReview();
   return `Added ${meds.map((m) => m.drug).join(' and ')} from the last prescription`;
 }
@@ -1013,7 +1348,31 @@ function validateIntake(d) {
   if (!(d.findings || []).length) warnings.push({ field: 'findings', message: 'No vitals recorded' });
   return { ok: !blocking.length, blocking, warnings };
 }
-const validateDraft = (d) => (d.kind === 'intake' ? validateIntake(d) : validateRecord(d));
+const validateDraft = (d) => (d.kind === 'intake' ? validateIntake(d) : (syncAcknowledgements(d), validateRecord(d)));
+
+// A confirmed safety warning ("Say yes to keep it") holds only for the medicine as it was when the
+// doctor confirmed it. The medicines are remembered at each check; any medicine that changed since
+// (drug, strength, frequency, duration, instructions) loses its confirmations and is asked again.
+let ackSnapshot = { id: null, meds: [] };
+function syncAcknowledgements(d) {
+  if (!d || d.kind === 'intake') return;
+  const meds = JSON.parse(JSON.stringify(d.medications || []));
+  if (ackSnapshot.id === d.id && (d.acknowledged || []).length) {
+    const kept = pruneAcknowledgements(d.acknowledged, ackSnapshot.meds, meds);
+    if (kept.length !== d.acknowledged.length) {
+      d.acknowledged = kept;
+      if (d === state.draft) persistDraft();
+    }
+  }
+  ackSnapshot = { id: d.id, meds };
+}
+
+function acknowledge(keys) {
+  const d = state.draft;
+  if (!d || !keys.length) return;
+  d.acknowledged = [...new Set([...(d.acknowledged || []), ...keys])];
+  persistDraft();
+}
 
 function setPath(obj, path, value) {
   const keys = path.split('.');
@@ -1042,6 +1401,7 @@ function onFieldInput(e) {
   if (m) {
     const med = d.medications[Number(m[1])];
     if (m[2] === 'unit') med.unitAssumed = false;
+    if (m[2] === 'drug') { med.heardAs = ''; med.spoken = ''; }
     if (m[2] === 'ongoing') {
       const dur = $(`[data-path="medications.${m[1]}.durationDays"]`);
       if (dur) dur.disabled = Boolean(value);
@@ -1120,6 +1480,10 @@ function removeItem(collection, index) {
   const d = state.draft;
   const [removed] = d[collection].splice(index, 1);
   d.missingOrUnclear = shiftFieldPaths(d.missingOrUnclear, collection, index);
+  if (collection === 'medications') {
+    d.acknowledged = shiftAcknowledgements(d.acknowledged, index);
+    if (ackSnapshot.id === d.id) ackSnapshot.meds.splice(index, 1);
+  }
   return removed;
 }
 
@@ -1157,14 +1521,16 @@ function updateIssues() {
       ? `<div class="issue issue-ok">✔ Ready to send. ${v.warnings.length ? 'Check the warnings below, then say “Send”.' : 'Say “Send” or tap Send to doctor.'}</div>`
       : `<div class="issue issue-ok">✔ Ready to save. ${v.warnings.length ? 'Check the warnings below, then say “Save”.' : 'Say “Save” to send it to the nurse for printing.'}</div>`;
     box.innerHTML = ok
-      + v.blocking.map((b) => `<div class="issue issue-block">✖ ${esc(b.message)}</div>`).join('')
-      + v.warnings.map((w) => `<div class="issue issue-warn">⚠ ${esc(w.message)}</div>`).join('')
+      + v.blocking.map((b) => (b.ack
+        ? `<div class="issue issue-block issue-ack"><span>⚠ ${esc(b.message)}</span><button type="button" class="btn btn-sm ack-btn" data-ack="${esc(b.key)}">I've checked</button></div>`
+        : `<div class="issue issue-block">✖ ${esc(b.message)}</div>`)).join('')
+      + v.warnings.map((w) => `<div class="issue ${w.acknowledged ? 'issue-acked' : 'issue-warn'}">${w.acknowledged ? '✔' : '⚠'} ${esc(w.message)}</div>`).join('')
       + (unclear.length ? `<div class="issue issue-warn">⚠ The AI model was unsure about: ${esc(unclear.map((p) => unclearLabel(d, p)).join(', '))}. Please check.</div>` : '');
   }
   for (const btn of [$('#btn-confirm'), $('#btn-confirm-print')]) {
     if (!btn) continue;
     btn.disabled = !v.ok;
-    btn.title = v.ok ? '' : 'Fill in the highlighted fields first';
+    btn.title = v.ok ? '' : v.blocking.every((b) => b.ack) ? 'Confirm the warnings first (I\'ve checked, or say “yes”)' : 'Fill in the highlighted fields first';
   }
   return v;
 }
@@ -1197,7 +1563,7 @@ function readBack() {
   const d = state.draft;
   if (!d || !synthesisSupported()) return;
   stopCommandListening();
-  const text = d.kind === 'intake' ? buildIntakeReadBack(d) : buildReadBack(d, validateRecord(d));
+  const text = d.kind === 'intake' ? buildIntakeReadBack(d) : buildReadBack(d, validateDraft(d));
   setCommandStatus('🔊 Reading back…');
   speak(text, {
     lang: 'en-IN',
@@ -1209,7 +1575,8 @@ function readBack() {
 }
 
 function maybeListenAgain() {
-  if (state.view === 'review' && state.draft && state.settings.listenAfterReadBack && micAvailable()) listenForCommand();
+  if (handsFreeOn() && isSpeaking()) return; // another reply is playing: hands-free listens when it ends
+  if (state.view === 'review' && state.draft && (state.settings.listenAfterReadBack || handsFreeOn()) && micAvailable()) listenForCommand();
 }
 
 // The Speak button. After the read-back (and after each reply) the app may already be listening on
@@ -1228,6 +1595,7 @@ const heardSoFar = () => `${state.command.heard || ''} ${state.command.interim |
 
 function listenForCommand({ manual = false } = {}) {
   if (!state.draft || state.command.listener || !micAvailable()) return;
+  stopWake(); // hands-free: never two recognitions at once
   stopSpeaking();
   state.command.heard = '';
   state.command.interim = '';
@@ -1252,6 +1620,8 @@ function listenForCommand({ manual = false } = {}) {
     onFinal: (t) => { state.command.heard = `${state.command.heard} ${t}`.trim(); state.command.interim = ''; show(); stopAfter(3000); },
     onEnd: () => {
       clearTimeout(silence);
+      // Stopped (Escape, read-back, another screen) or replaced by a newer listener: nothing to act on.
+      if (state.command.listener !== listener) return;
       const manualSession = state.command.manual;
       state.command.active = false;
       state.command.listener = null;
@@ -1263,7 +1633,8 @@ function listenForCommand({ manual = false } = {}) {
       state.command.interim = '';
       updateCommandButton();
       if (heard) handleVoiceInput(heard);
-      else setCommandStatus(manualSession ? 'Nothing heard. Tap Speak and try again.' : 'Tap Speak (or hold Space) to give a command.');
+      else if (manualSession) setCommandStatus('Nothing heard. Tap Speak and try again.');
+      else setCommandStatus(handsFreeOn() ? '🎙 Hands-free: listening for a command…' : 'Tap Speak (or hold Space) to give a command.');
     },
     onError: (code) => { if (code !== 'no-speech' && code !== 'aborted') toast(speechErrorMessage(code), 'warn'); },
   });
@@ -1299,6 +1670,15 @@ const SPEAK_FIRST = new Set(['notConfirm', 'note', 'advice', 'setName', 'discard
 function handleVoiceInput(raw) {
   const d = state.draft;
   if (!d) return;
+  if (handsFreeOn()) {
+    state.hf.lastActivity = Date.now();
+    if (parseWake(raw, { role: state.role })?.intent === 'off') {
+      setHandsFree(false);
+      setCommandStatus('Hands-free off.');
+      speak('Hands-free off.');
+      return;
+    }
+  }
   const n = normalizeText(raw).toLowerCase();
   const first = parseCommand(n, d);
   if (first.type === 'confirm' || SPEAK_FIRST.has(first.type) && !(first.type === 'readback' && n.split(' ').length > 4)) {
@@ -1396,6 +1776,21 @@ function handleCommand(text, { quiet = false, cmd: given } = {}) {
       return '';
     case 'discard': requestDiscard(true); return '';
     case 'readback': readBack(); return '';
+    case 'acknowledge': {
+      // "Yes" confirms the warning that was just asked about (always blocking[0] in the read-back),
+      // one at a time, so the doctor hears every warning before it is confirmed.
+      const v = validateDraft(d);
+      const first = v.blocking[0];
+      if (!first) { reply = 'Nothing to confirm'; break; }
+      if (!first.ack) {
+        setCommandStatus(`Still needed: ${first.message}`);
+        say(first.ask, { onEnd: maybeListenAgain });
+        return '';
+      }
+      acknowledge([first.key]);
+      reply = 'Noted';
+      break;
+    }
     case 'updateMed': {
       // The doctor re-stated a medicine already on the record with new details.
       const m = d.medications[cmd.index];
@@ -1462,6 +1857,8 @@ function handleCommand(text, { quiet = false, cmd: given } = {}) {
     default: {
       // Not a fixed command: read it like dictation ("BP 120 by 80", "temperature 101",
       // "diagnosis viral fever", "advice drink water", "cough for 3 days") and merge what it finds.
+      // parseCommand asks instead ("Amoxicillin 7: milligrams or days?"): change nothing, ask the doctor.
+      if (cmd.ask) { setCommandStatus(cmd.ask); speak(cmd.ask, { onEnd: maybeListenAgain }); return; }
       const extra = parseTranscript(text, { expectName: false });
       if (d.kind === 'intake') Object.assign(extra, { medications: [], diagnosis: '', advice: [], followUpDays: null });
       const p = extra.patient;
@@ -1512,6 +1909,7 @@ async function commandWithAI(text, d) {
   setCommandStatus(`🧠 Interpreting “${text}”…`);
   let ops = [];
   let reply = '';
+  state.command.busy = true; // hands-free: no microphone while the reply is on its way
   try {
     const res = await fetch('/api/command', {
       method: 'POST',
@@ -1519,13 +1917,15 @@ async function commandWithAI(text, d) {
       body: JSON.stringify({ command: text, record: sanitizeRecord(d) }),
     });
     if (res.ok) ({ ops = [], reply = '' } = await res.json());
-  } catch { /* fall through to "not understood" */ }
+  } catch { /* fall through to "not understood" */ } finally { state.command.busy = false; }
   if (state.draft !== d || state.view !== 'review') return; // the draft changed while waiting
   const { record, applied } = applyRecordPatch(d, ops);
   if (!applied.length) { commandNotUnderstood(text); return; }
   state.draft = { ...d, ...record };
   persistDraft();
-  afterCommand(String(reply || 'Record updated').trim());
+  // The model can only edit fields, so a reply claiming it saved, confirmed, sent or printed is never spoken.
+  const said = String(reply || '').trim();
+  afterCommand(!said || /sav|confirm|sent|send|print|discard/i.test(said) ? 'Record updated' : said);
 }
 
 let saving = false;
@@ -1623,7 +2023,7 @@ function apptForVisit(visitId) {
   return state.appointments.find((a) => a.visitId === visitId) || null;
 }
 
-async function printFromDesk(apptId) {
+async function printFromDesk(apptId, { backToDesk = false } = {}) {
   const a = state.appointments.find((x) => x.id === apptId);
   if (!a?.visitId) return;
   state.rxId = a.visitId;
@@ -1631,6 +2031,7 @@ async function printFromDesk(apptId) {
   setTimeout(() => {
     window.print();
     updateAppointment(a.id, { printed: true }).then(() => refreshClinic()).catch(() => {});
+    if (backToDesk && state.view === 'rx') show('home'); // "ClinVox, print": back to listening on the desk
   }, 300);
 }
 
@@ -1825,6 +2226,7 @@ function openSettings() {
       <label class="tick"><input type="checkbox" name="autoReadBack" ${s.autoReadBack ? 'checked' : ''}> Read the record back automatically</label>
       <label class="tick"><input type="checkbox" name="listenAfterReadBack" ${s.listenAfterReadBack ? 'checked' : ''}> Listen for “Confirm” after the read-back</label>
       <label class="tick"><input type="checkbox" name="allowCloudSpeech" ${s.allowCloudSpeech ? 'checked' : ''}> Use the browser's cloud speech service when on-device speech is not available</label>
+      <label class="tick tick-wrap"><input type="checkbox" name="handsFree" ${s.handsFree ? 'checked' : ''}> Hands-free mode: “ClinVox, next patient” (doctor) or “ClinVox, new patient” (nurse) starts a dictation, “done” finishes it</label>
       <p class="muted small">Speech now: ${{ local: 'on-device, audio never leaves this computer', cloud: 'browser cloud service', off: 'off (type or Wispr Flow)' }[speechMode()]}. Turn the option off to guarantee audio is never sent to a cloud service.</p>
       <p class="muted small">🖨 Printing uses this computer's printer (A5 prescription). To print with no dialog after “save and print”, start Chrome with <code>--kiosk-printing</code>: it then prints straight to the default printer.</p>
       <div class="ai-box ${c.llmEnabled ? 'on' : ''}">
@@ -1856,6 +2258,9 @@ function openSettings() {
     saveSettings(state.settings);
     renderBadges();
     refreshSpeechStatus();
+    stopWake(); // the language or speech service may have changed: the wake listener restarts with them
+    if ((fd.get('handsFree') === 'on') !== Boolean(state.settings.handsFree)) setHandsFree(fd.get('handsFree') === 'on');
+    else syncWake();
     if (state.view === 'capture') updateMicUI();
     toast('Settings saved.', 'ok');
     if (state.view === 'rx') renderRx();
@@ -1868,6 +2273,8 @@ function openSettings() {
 function bindGlobal() {
   $('#brand').onclick = (e) => { e.preventDefault(); show('home'); };
   $('#btn-settings').onclick = openSettings;
+  $('#btn-handsfree').onclick = () => setHandsFree(!state.settings.handsFree);
+  document.addEventListener('visibilitychange', syncWake); // hands-free: pause while hidden, resume when visible
   $('#btn-role').onclick = () => {
     state.role = null;
     state.settings = { ...state.settings, role: null };
@@ -1907,12 +2314,14 @@ async function init() {
   } catch { /* keep them in the browser and try next time */ }
   renderBadges();
   renderRoleButton();
+  renderHandsFree();
   bindGlobal();
   show('home');
   refreshSpeechStatus();
   if (state.draft) toast('An unsaved draft was restored. Open it from the queue screen.', 'info');
   // Keep the queue live: the nurse's new patients appear on the doctor's screen within a few seconds.
   setInterval(() => { if (document.visibilityState === 'visible') refreshClinic(); }, 4000);
+  setInterval(handsFreeTick, 700);
 }
 
 init();

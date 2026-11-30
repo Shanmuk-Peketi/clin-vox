@@ -2,6 +2,8 @@
 // Pure functions only (no DOM), so the same code runs in the browser, the server and the tests.
 // The formulary is a small prototype list of common Indian OPD medicines, not a drug database.
 
+import { maxDoseIssue, frequencyIssue, findAllergies, allergyConflict } from './limits.js';
+
 export const FORMULARY = [
   { name: 'Paracetamol', aliases: ['paracetamol', 'acetaminophen', 'pcm', 'dolo', 'crocin', 'calpol'], strengths: [500, 650, 1000], unit: 'mg' },
   { name: 'Azithromycin', aliases: ['azithromycin', 'azithro', 'azee', 'azithral'], strengths: [250, 500], unit: 'mg' },
@@ -17,7 +19,7 @@ export const FORMULARY = [
   { name: 'Omeprazole', aliases: ['omeprazole', 'omez'], strengths: [20, 40], unit: 'mg' },
   { name: 'Cetirizine', aliases: ['cetirizine', 'cetzine', 'okacet'], strengths: [10], unit: 'mg' },
   { name: 'Levocetirizine', aliases: ['levocetirizine', 'levocet'], strengths: [5], unit: 'mg' },
-  { name: 'Montelukast', aliases: ['montelukast', 'montair'], strengths: [4, 5, 10], unit: 'mg' },
+  { name: 'Montelukast', aliases: ['montelukast', 'montair', 'montek'], strengths: [4, 5, 10], unit: 'mg' },
   { name: 'Salbutamol', aliases: ['salbutamol', 'asthalin'], strengths: [2, 4], unit: 'mg' },
   { name: 'Ibuprofen', aliases: ['ibuprofen', 'brufen'], strengths: [200, 400, 600], unit: 'mg' },
   { name: 'Diclofenac', aliases: ['diclofenac', 'voveran'], strengths: [50, 75, 100], unit: 'mg' },
@@ -33,6 +35,14 @@ export const FORMULARY = [
   { name: 'Clonazepam', aliases: ['clonazepam'], strengths: [0.25, 0.5, 1, 2], unit: 'mg' },
   { name: 'Clonidine', aliases: ['clonidine'], strengths: [0.1, 0.2], unit: 'mg' },
   { name: 'Vitamin D3', aliases: ['vitamin d3', 'cholecalciferol'], strengths: [60000], unit: 'IU' },
+  // Fixed-dose combinations: the brand names one product with two drugs, so it must never be saved as
+  // just one of them ("Pan D" is not Pantoprazole). The strength is the first drug's, as doctors say it ("Pan D 40").
+  { name: 'Pantoprazole + Domperidone', aliases: ['pan d', 'pan-d', 'pantop d', 'pantop-d', 'pantoprazole domperidone', 'pantoprazole with domperidone', 'pantoprazole plus domperidone'], strengths: [40], unit: 'mg' },
+  { name: 'Pantoprazole + Domperidone SR', aliases: ['pan dsr', 'pan-dsr', 'pan d sr', 'pantop dsr', 'pantop-dsr'], strengths: [40], unit: 'mg' },
+  { name: 'Montelukast + Levocetirizine', aliases: ['montair lc', 'montair-lc', 'montek lc', 'montek-lc', 'montelukast lc', 'levocet m', 'levocet-m', 'montelukast levocetirizine', 'montelukast with levocetirizine', 'montelukast plus levocetirizine'], strengths: [4, 10], unit: 'mg' },
+  { name: 'Ibuprofen + Paracetamol', aliases: ['combiflam', 'ibuprofen paracetamol', 'ibuprofen with paracetamol', 'ibuprofen plus paracetamol'], strengths: [400], unit: 'mg' },
+  { name: 'Telmisartan + Hydrochlorothiazide', aliases: ['telma h', 'telma-h', 'telmisartan hydrochlorothiazide', 'telmisartan with hydrochlorothiazide'], strengths: [40, 80], unit: 'mg' },
+  { name: 'Telmisartan + Amlodipine', aliases: ['telma am', 'telma-am', 'telmisartan amlodipine', 'telmisartan with amlodipine'], strengths: [40, 80], unit: 'mg' },
   { name: 'ORS', aliases: ['ors', 'oral rehydration solution', 'electral'], strengths: [], unit: 'sachet', noStrength: true },
 ];
 
@@ -93,6 +103,7 @@ export function emptyRecord() {
     followUpDays: null,
     notes: '',
     missingOrUnclear: [], // field paths an AI model was unsure about, e.g. "medications.0.durationDays"
+    acknowledged: [], // safety warnings the doctor confirmed, e.g. "maxdose:0:Paracetamol" (see validateRecord)
   };
 }
 
@@ -108,6 +119,14 @@ const num = (v) => {
 const arr = (v) => (Array.isArray(v) ? v : []);
 
 // Coerce anything (e.g. an AI model's JSON) into the record shape the app expects.
+// Prescription shorthand sent by an AI model or another client ("QID", "b.d.") is stored as the full
+// frequency, so the dose-limit checks and the printed prescription always see the same value.
+const FREQ_SHORTHAND = { od: 'once daily', qd: 'once daily', bd: 'twice daily', bid: 'twice daily', tds: 'three times daily', tid: 'three times daily', qid: 'four times daily', qds: 'four times daily', hs: 'at bedtime' };
+export function canonicalFrequency(v) {
+  const s = str(v);
+  return FREQ_SHORTHAND[s.toLowerCase().replace(/[.\s]/g, '')] || s;
+}
+
 export function sanitizeRecord(raw) {
   const r = emptyRecord();
   if (!raw || typeof raw !== 'object') return r;
@@ -125,11 +144,15 @@ export function sanitizeRecord(raw) {
   r.medications = arr(raw.medications)
     .map((m) => ({
       drug: str(m?.drug),
+      // heardAs: the name actually heard when it was matched to a formulary drug, or for an unlisted drug.
+      // unlisted: the drug is not in the formulary (always recomputed, so an edited name stays honest).
+      ...(str(m?.heardAs) ? { heardAs: str(m.heardAs) } : {}),
+      ...(str(m?.drug) && !findFormularyEntry(m.drug) ? { unlisted: true } : {}),
       spoken: str(m?.spoken),
       strength: num(m?.strength),
       unit: normalizeUnit(m?.unit),
       unitAssumed: !!m?.unitAssumed,
-      frequency: str(m?.frequency),
+      frequency: canonicalFrequency(m?.frequency),
       asNeeded: !!(m?.asNeeded ?? m?.as_needed),
       durationDays: num(m?.durationDays ?? m?.duration_days),
       ongoing: !!m?.ongoing,
@@ -140,6 +163,7 @@ export function sanitizeRecord(raw) {
   r.followUpDays = num(raw.followUpDays ?? raw.follow_up_days);
   r.notes = str(raw.notes);
   r.missingOrUnclear = [...new Set(arr(raw.missingOrUnclear ?? raw.missing_or_unclear).map(str).filter((p) => FIELD_PATH_RE.test(p)))];
+  r.acknowledged = [...new Set(arr(raw.acknowledged).map(str).filter((k) => k && k.length <= 120))].slice(0, 50);
   return applyUnitAssumptions(r);
 }
 
@@ -273,10 +297,64 @@ function toEntryUnit(value, unit, entryUnit) {
   return null;
 }
 
+// ---------- acknowledged safety warnings ----------
+// Some warnings block saving until the doctor confirms them ("Say yes to keep it", or the
+// "I've checked" button): a dose above the usual maximum, an unusual frequency, an allergy clash,
+// a drug outside the formulary, or a name the speech engine only approximately matched.
+// Each has a key "<kind>:<medicine index>:<drug>", stored in record.acknowledged once confirmed.
+export const ackKey = (kind, i, drug) => `${kind}:${i}:${str(drug).slice(0, 100)}`;
+const ackIndex = (key) => {
+  const m = String(key).match(/^[a-z]+:(\d+):/);
+  return m ? Number(m[1]) : null;
+};
+
+// What a confirmation is about: if any of these change, the doctor must confirm again.
+function medSignature(m) {
+  if (!m) return '';
+  return JSON.stringify([str(m.drug).toLowerCase(), num(m.strength), str(m.unit), str(m.frequency), !!m.asNeeded, num(m.durationDays), !!m.ongoing, str(m.instructions)]);
+}
+
+/**
+ * Drop the confirmations of every medicine that changed (drug, strength, unit, frequency, duration,
+ * SOS/continue or instructions) or no longer exists between `before` and `after` (medication lists,
+ * compared by position). Returns the acknowledged keys that still hold.
+ */
+export function pruneAcknowledgements(acknowledged, before = [], after = []) {
+  return arr(acknowledged).filter((key) => {
+    const i = ackIndex(key);
+    if (i == null) return false;
+    return i < arr(after).length && i < arr(before).length && medSignature(before[i]) === medSignature(after[i]);
+  });
+}
+
+/** After removing medicine `index`, keep the other medicines' confirmations pointing at them. */
+export function shiftAcknowledgements(acknowledged, index) {
+  return arr(acknowledged).flatMap((key) => {
+    const i = ackIndex(key);
+    if (i == null || i === index) return [];
+    return [i > index ? key.replace(/^([a-z]+):\d+:/, `$1:${i - 1}:`) : key];
+  });
+}
+
+// A fixed course longer than this (in days) needs the doctor's confirmation; long-term medicines are "continue".
+const MAX_PLAIN_DAYS = 180;
+
 // Safety checks. "blocking" issues keep the Confirm button disabled; "warnings" are highlighted.
+// Blocking issues that the doctor can confirm carry {ack: true, key} and come after the real gaps
+// (missing strength, duration...), which no confirmation can clear.
 export function validateRecord(record) {
   const blocking = [];
   const warnings = [];
+  const toConfirm = [];
+  const acknowledged = new Set(arr(record.acknowledged).map(str));
+  const confirm = (issue) => {
+    if (acknowledged.has(issue.key)) warnings.push({ field: issue.field, medIndex: issue.medIndex, key: issue.key, acknowledged: true, message: `${issue.message} (confirmed by doctor)` });
+    else toConfirm.push({ ...issue, ack: true });
+  };
+  const allergies = findAllergies([
+    record.notes, record.diagnosis, record.transcript,
+    ...arr(record.findings), ...arr(record.advice), ...arr(record.complaints).map((c) => (typeof c === 'string' ? c : c?.symptom)),
+  ].filter((x) => typeof x === 'string' && x));
   const p = record.patient || {};
   if (!str(p.name)) blocking.push({ field: 'patient.name', message: 'Patient name is missing', ask: 'What is the patient name?' });
   if (p.age == null || p.age === '') warnings.push({ field: 'patient.age', message: 'Age not given' });
@@ -295,13 +373,18 @@ export function validateRecord(record) {
     if (!str(m.drug)) blocking.push({ field: `med.${i}.drug`, medIndex: i, message: `Medicine ${i + 1}: name missing`, ask: `Which medicine is number ${i + 1}?` });
     if (needsStrength && (m.strength == null || m.strength === '')) {
       blocking.push({ field: `med.${i}.strength`, medIndex: i, message: `${name}: strength missing`, ask: `What strength for ${name}?` });
+    } else if (needsStrength && !(Number(m.strength) > 0)) {
+      blocking.push({ field: `med.${i}.strength`, medIndex: i, message: `${name}: strength must be more than 0`, ask: `What strength for ${name}?` });
     } else if (needsStrength && !m.unit) {
       blocking.push({ field: `med.${i}.unit`, medIndex: i, message: `${name}: unit missing (mg, ml…)`, ask: `${name} ${m.strength}, in milligrams or ml?` });
+    } else if (needsStrength && !UNITS.includes(m.unit)) {
+      blocking.push({ field: `med.${i}.unit`, medIndex: i, message: `${name}: unit '${m.unit}' is not a medicine unit (mg, ml…)`, ask: `${name} ${m.strength}, in milligrams or ml?` });
     }
     if (!str(m.frequency) && !m.asNeeded) blocking.push({ field: `med.${i}.frequency`, medIndex: i, message: `${name}: how often is missing`, ask: `How often should ${name} be taken?` });
     if (!m.asNeeded && !m.ongoing && !(Number(m.durationDays) > 0)) {
       blocking.push({ field: `med.${i}.duration`, medIndex: i, message: `${name}: duration missing`, ask: `Duration for ${name}?` });
     }
+    if (str(m.frequency) && !FREQUENCIES.includes(str(m.frequency))) warnings.push({ field: `med.${i}.frequency`, medIndex: i, message: `${name}: '${str(m.frequency)}' is not a usual frequency: check it` });
     if (m.unitAssumed && m.unit) warnings.push({ field: `med.${i}.unit`, medIndex: i, message: `${name}: unit not spoken, assumed ${m.unit}` });
     if (entry && needsStrength && m.strength != null && m.unit && entry.strengths.length) {
       const v = toEntryUnit(Number(m.strength), m.unit, entry.unit);
@@ -311,7 +394,48 @@ export function validateRecord(record) {
     }
     const alike = soundAlikeFor(entry ? entry.name : m.drug);
     if (alike) warnings.push({ field: `med.${i}.drug`, medIndex: i, message: `${name} sounds like ${alike}: check the drug name` });
+
+    if (!str(m.drug)) return;
+    const drugField = `med.${i}.drug`;
+    if (!entry) {
+      confirm({ field: drugField, medIndex: i, key: ackKey('unlisted', i, m.drug), message: `${name} is not in the ClinVox drug list: check the name and dose`, ask: `${name} is not in my drug list. Is that correct?` });
+    } else {
+      // The speech engine heard a different word and it was matched to this formulary name.
+      const heard = str(m.heardAs) || str(m.spoken);
+      const h = heard.toLowerCase();
+      if (h && h !== entry.name.toLowerCase() && h !== str(m.drug).toLowerCase() && !entry.aliases.includes(h)) {
+        confirm({ field: drugField, medIndex: i, key: ackKey('snapped', i, m.drug), message: `Heard '${heard}', matched ${name}`, ask: `I heard ${heard} and matched it to ${name}. Is that correct?` });
+      }
+    }
+    const clash = allergies.length ? allergyConflict([m.drug, ...(entry ? [entry.name, ...entry.aliases] : [])], allergies) : null;
+    if (clash) {
+      const what = clash.kind === 'drug'
+        ? { message: `Allergy: patient is allergic to ${clash.said}, and ${name} is prescribed`, ask: `The record says the patient is allergic to ${clash.said}. Say yes to keep ${name}, or remove it.` }
+        : clash.kind === 'cross'
+          ? { message: `Allergy: patient is allergic to ${clash.label}; ${name} is ${clash.member} and can cross-react`, ask: `The patient is allergic to ${clash.label}, and ${name} can cross-react. Say yes to keep it, or remove it.` }
+          : { message: `Allergy: patient is allergic to ${clash.label}, and ${name} is ${clash.member}`, ask: `The patient is allergic to ${clash.label}, and ${name} is ${clash.member}. Say yes to keep it, or remove it.` };
+      confirm({ field: drugField, medIndex: i, key: ackKey('allergy', i, m.drug), ...what });
+    }
+    if (entry && m.strength != null && m.strength !== '' && m.unit) {
+      const over = maxDoseIssue(m, entry.name);
+      if (over) confirm({ field: `med.${i}.strength`, medIndex: i, key: ackKey('maxdose', i, m.drug), ...over });
+    }
+    const freq = entry ? frequencyIssue(m, entry.name) : null;
+    if (freq) confirm({ field: `med.${i}.frequency`, medIndex: i, key: ackKey('freq', i, m.drug), ...freq });
+    // A duration that is implausibly long, or the same number as the strength ("Dolo 650 ... 650 days"),
+    // is usually a misheard dose: the doctor confirms it.
+    const days = Number(m.durationDays);
+    if (!m.ongoing && days > 0 && (days > MAX_PLAIN_DAYS || (days >= 20 && days === Number(m.strength)))) {
+      const why = days > MAX_PLAIN_DAYS ? 'is unusually long' : 'is the same number as the strength';
+      confirm({ field: `med.${i}.duration`, medIndex: i, key: ackKey('duration', i, m.drug), message: `${name}: ${days} days ${why}: check the duration`, ask: `${name} for ${days} days. Is that duration correct?` });
+    }
+    // The same medicine twice (two strengths or frequencies) is easy to say by mistake: the doctor confirms both.
+    const first = meds.findIndex((x) => str(x?.drug).toLowerCase() === str(m.drug).toLowerCase());
+    if (first >= 0 && first < i) {
+      confirm({ field: drugField, medIndex: i, key: ackKey('duplicate', i, m.drug), message: `${name} is on the prescription twice: check both orders`, ask: `${name} is on the prescription twice. Say yes to keep both, or remove one.` });
+    }
   });
+  blocking.push(...toConfirm);
   return { ok: blocking.length === 0, blocking, warnings };
 }
 
@@ -380,7 +504,10 @@ export function buildReadBack(record, validation = validateRecord(record)) {
 
   for (const m of record.medications || []) {
     const bits = [m.drug];
-    if (m.strength != null) bits.push(`${m.strength} ${SPOKEN_UNITS[m.unit] || m.unit || ''}`.trim());
+    if (m.strength != null) {
+      const unitWord = SPOKEN_UNITS[m.unit] || m.unit || '';
+      bits.push(`${m.strength} ${Number(m.strength) === 1 ? unitWord.replace(/(gram|unit)s$/, '$1') : unitWord}`.trim());
+    }
     const freq = formatFrequency(m);
     if (freq !== '—') bits.push(freq.replace('(SOS)', '').trim());
     if (m.ongoing) bits.push('continue');
@@ -388,11 +515,22 @@ export function buildReadBack(record, validation = validateRecord(record)) {
     if (m.instructions && !freq.includes(m.instructions)) bits.push(m.instructions);
     parts.push(bits.join(', '));
   }
+  const advice = (record.advice || []).map((a) => str(a).replace(/[.;,\s]+$/, '')).filter(Boolean);
+  // Lower-case the first letter after "Advice:", but leave acronyms ("ORS ...") alone.
+  if (advice.length) parts.push(`Advice: ${advice.map((a) => (/^[A-Z][a-z]/.test(a) ? a.charAt(0).toLowerCase() + a.slice(1) : a)).join('; ')}`);
   if (record.followUpDays) parts.push(`Review in ${formatDays(record.followUpDays)}`);
-  if (validation.ok) parts.push('Say Confirm to save');
+  if (validation.ok) parts.push('Say Save to send it to the nurse');
   else {
-    const n = validation.blocking.length;
-    parts.push(`${n > 1 ? `${n} details are missing. ` : ''}${validation.blocking[0].ask}`);
+    // Ask for missing details first; warnings that only need the doctor's "yes" (ack: true) come after.
+    const missing = validation.blocking.filter((b) => !b.ack);
+    const n = missing.length;
+    if (n) parts.push(`${n > 1 ? `${n} details are missing. ` : ''}${missing[0].ask}`);
+    else {
+      // "Yes" confirms one warning at a time (the first), so only that one is asked here.
+      const k = validation.blocking.length;
+      const t = str(validation.blocking[0].ask || validation.blocking[0].message);
+      parts.push(`${k > 1 ? `${k} warnings need your confirmation. ` : ''}${/[.?!]$/.test(t) ? t : `${t}.`}`);
+    }
   }
   return parts.filter(Boolean).join('. ').replace(/\.\./g, '.') + (validation.ok ? '.' : '');
 }

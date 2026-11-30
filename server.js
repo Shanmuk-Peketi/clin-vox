@@ -8,7 +8,7 @@ import { readFile, writeFile, rename, mkdir } from 'node:fs/promises';
 import { extname, resolve, sep, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomUUID, timingSafeEqual, createHash } from 'node:crypto';
-import { sanitizeRecord, applyRecordPatch, FREQUENCIES } from './public/js/clinical.js';
+import { sanitizeRecord, applyRecordPatch, validateRecord, FREQUENCIES } from './public/js/clinical.js';
 
 const ROOT = resolve(fileURLToPath(new URL('./public', import.meta.url)));
 const PORT = Number(process.env.PORT ?? 3000); // PORT=0 picks a free port (used by the tests)
@@ -180,7 +180,9 @@ async function chatJson(system, user) {
 }
 
 async function extractWithAI(transcript, today) {
-  return sanitizeRecord(await chatJson(SYSTEM_PROMPT, `Today's date: ${today}\nTranscript:\n"""${transcript}"""`));
+  const record = sanitizeRecord(await chatJson(SYSTEM_PROMPT, `Today's date: ${today}\nTranscript:\n"""${transcript}"""`));
+  record.acknowledged = []; // only the doctor confirms safety warnings, never the model
+  return record;
 }
 
 // Voice edit: the model returns a JSON patch; only whitelisted, valid ops are passed back to the browser.
@@ -255,13 +257,48 @@ function pinOk(req) {
   return timingSafeEqual(given, createHash('sha256').update(CLINIC_PIN).digest());
 }
 
+// PIN guessing limit: after PIN_FAIL_LIMIT wrong PINs from one address within PIN_FAIL_WINDOW, every clinic
+// request from that address gets a 429 until the oldest failure is older than the window (a correct PIN does not
+// get through either, otherwise guessing could simply continue). Other addresses are not affected.
+// A missing/empty PIN is not a guess (the app asks for the PIN that way), so it is not counted.
+const PIN_FAIL_LIMIT = 10;
+const PIN_FAIL_WINDOW = 10 * 60_000;
+const pinFails = new Map(); // client ip -> timestamps of wrong PINs within the window
+const clientIp = (req) => req.socket.remoteAddress || 'unknown';
+function pinRetryAfter(req) {
+  const now = Date.now();
+  const recent = (pinFails.get(clientIp(req)) || []).filter((t) => now - t < PIN_FAIL_WINDOW);
+  if (recent.length < PIN_FAIL_LIMIT) return 0;
+  return Math.max(1, Math.ceil((recent[recent.length - PIN_FAIL_LIMIT] + PIN_FAIL_WINDOW - now) / 1000));
+}
+function notePinFailure(req) {
+  if (!String(req.headers['x-clinic-pin'] || '')) return;
+  const ip = clientIp(req);
+  const now = Date.now();
+  const recent = (pinFails.get(ip) || []).filter((t) => now - t < PIN_FAIL_WINDOW);
+  recent.push(now);
+  pinFails.set(ip, recent.slice(-PIN_FAIL_LIMIT));
+  if (pinFails.size > 5000) for (const [k, v] of pinFails) if (!v.some((t) => now - t < PIN_FAIL_WINDOW)) pinFails.delete(k);
+}
+
 // Returns true when the request was handled.
 async function handleClinicApi(req, res, url) {
   const parts = url.pathname.split('/').filter(Boolean); // ['api', 'appointments', ':id']
   const kind = parts[1];
   if (!['clinic', 'appointments', 'visits', 'import'].includes(kind)) return false;
   if (!checkSameOrigin(req)) { send(res, 403, { error: 'forbidden_origin' }); return true; }
-  if (!pinOk(req)) { send(res, 401, { error: 'pin_required', message: 'Enter the clinic PIN.' }); return true; }
+  if (CLINIC_PIN) {
+    const wait = pinRetryAfter(req);
+    if (wait) {
+      send(res, 429, { error: 'pin_locked', message: `Too many wrong PIN attempts. Try again in ${Math.ceil(wait / 60)} minute(s).` }, undefined, { 'Retry-After': String(wait) });
+      return true;
+    }
+    if (!pinOk(req)) {
+      notePinFailure(req);
+      send(res, 401, { error: 'pin_required', message: 'Enter the clinic PIN.' });
+      return true;
+    }
+  }
   const write = req.method !== 'GET';
   if (write && !/^application\/json\b/i.test(req.headers['content-type'] || '')) { send(res, 415, { error: 'json_required' }); return true; }
   const body = async (limit) => {
@@ -308,7 +345,17 @@ async function handleClinicApi(req, res, url) {
     return true;
   }
   if (kind === 'visits' && req.method === 'PUT' && id) {
-    const visit = cleanVisit(await body(), id.slice(0, 80));
+    const raw = await body();
+    const visit = cleanVisit(raw, id.slice(0, 80));
+    // Same safety gate as the Save button: a prescription with no medicines, or a medicine without its
+    // strength, unit, frequency or duration, is never stored as confirmed, whoever sends it.
+    // (Nurse intakes go to /api/appointments and drafts stay in the browser, so neither is checked here.)
+    const ack = Array.isArray(raw.acknowledged) ? raw.acknowledged.map(String) : [];
+    const check = validateRecord({ ...visit, acknowledged: visit.acknowledged ?? ack });
+    if (!check.ok) {
+      send(res, 422, { error: 'unsafe_record', message: check.blocking[0].message, blocking: check.blocking.map((b) => b.message) });
+      return true;
+    }
     const at = db.visits.findIndex((v) => v.id === visit.id);
     if (at >= 0) db.visits[at] = visit; else db.visits.push(visit);
     await saveDb();
