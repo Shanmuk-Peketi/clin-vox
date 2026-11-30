@@ -236,8 +236,8 @@ test('Spaced and spelled dosing patterns: "1 0 1", "one zero one"', () => {
   assert.deepEqual(slots(one('Dolo 650 1 0 1 for 5 days')), ['twice daily', 5]);
   assert.deepEqual(slots(one('Paracetamol 650 mg one zero one for five days')), ['twice daily', 5]);
   assert.deepEqual(slots(one('Paracetamol 650 mg 1 1 1 for 5 days')), ['three times daily', 5]);
-  // A mobile number read digit by digit is left alone.
-  assert.match(normalizeText('mobile 9 8 7 6 5 4 3 2 1 0'), /9 8 7 6 5 4 3 2 1 0/);
+  // A mobile number read digit by digit is one phone number, never a dosing pattern.
+  assert.match(normalizeText('mobile 9 8 7 6 5 4 3 2 1 0'), /mobile 9876543210/);
 });
 
 test('Spelled dosing codes: "bee dee" = BD, "tee dee es" = TDS; initials in names untouched', () => {

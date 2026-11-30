@@ -1,0 +1,89 @@
+// Varied ways of saying the patient's details, as Chrome writes them (no punctuation, script or roman):
+// ages (years, months, "and a half"), phone numbers, durations vs ages, and review-screen commands
+// that must never turn patient details into medicines.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { parseTranscript, parseCommand } from '../public/js/parser.js';
+import { validateRecord, emptyRecord, formatAge } from '../public/js/clinical.js';
+
+const P = (s) => parseTranscript(s);
+
+test('Age said many ways in English, Hindi and Telugu', () => {
+  for (const [s, age] of [
+    ['patient Ravi aged 45 male', 45], ['patient name Ravi age is 45 male', 45], ['Ravi is a 45 year old male', 45],
+    ['patient Ravi forty five years male', 45], ['patient ka naam Ravi hai 45 saal purush', 45],
+    ['मरीज का नाम रवि है उम्र पैंतालीस साल पुरुष', 45], ['नाम सीता उम्र अड़सठ साल महिला', 68],
+    ['patient peru Ravi vayasu 45 samvatsaralu magavaru', 45], ['పేషెంట్ పేరు రవి వయసు నలభై ఐదు సంవత్సరాలు', 45],
+    ['patient Ravi Kumar age 45 saal male', 45], ['peru Ravi age 45 years male', 45],
+  ]) assert.equal(P(s).patient.age, age, s);
+});
+
+test('Babies: an age in months is stored in years and shown in months', () => {
+  for (const [s, age] of [
+    ['baby Ravi 6 months male', 0.5], ['naam Ravi 6 mahine ka bachcha', 0.5], ['नाम रवि 6 महीने का बच्चा', 0.5],
+    ['పేరు రవి 9 నెలల పాప', 0.75], ['patient Ravi age 18 months male', 1.5],
+    ['baby Ravi 2 and a half years male', 2.5], ['naam Ravi dedh saal ka bachcha', 1.5], ['Patient Ravi 1.5 years male', 1.5],
+  ]) assert.equal(P(s).patient.age, age, s);
+  assert.deepEqual([0.5, 0.75, 1.5, 1, 45, null].map(formatAge), ['6 months', '9 months', '18 months', '1 yr', '45 yrs', '']);
+});
+
+test('A duration is never taken as the age', () => {
+  let r = P('Ravi 10 din se bukhar');
+  assert.equal(r.patient.age, null); assert.equal(r.complaints[0].durationDays, 10);
+  r = P('Sunita 3 hafte se khansi');
+  assert.equal(r.patient.age, null); assert.equal(r.complaints[0].durationDays, 21);
+  assert.equal(P('Patient Ravi 6 months male fever 2 days').patient.age, 0.5);
+  r = P('Ravi 3 months cough');
+  assert.equal(r.patient.age, null); assert.equal(r.complaints[0].durationDays, 90);
+  r = P('Patient Ravi, joint pain since 2 years, age 60');
+  assert.equal(r.patient.age, 60); assert.equal(r.complaints[0].durationDays, 730);
+  r = P('naam Ravi 50 saal joint pain 2 saal se');
+  assert.equal(r.patient.age, 50); assert.equal(r.complaints[0].durationDays, 730);
+  r = P('patient Ravi 40 male cough for 2 months');
+  assert.equal(r.patient.age, 40); assert.equal(r.complaints[0].durationDays, 60);
+});
+
+test('Sex words in Telugu roman; Telugu "rojuluga" and "saarlu"', () => {
+  assert.equal(P('peru Sita 40 yellu aada').patient.sex, 'Female');
+  assert.equal(P('పేరు రవి 40 సంవత్సరాలు జ్వరం మూడు రోజులుగా').complaints[0].durationDays, 3);
+  const m = P('peru Ravi 40 yellu paracetamol 650 mg roju ki rendu saarlu aidu rojulu').medications[0];
+  assert.equal(m.frequency, 'twice daily'); assert.equal(m.durationDays, 5);
+});
+
+test('Mobile numbers said digit by digit, in groups, or in Hindi', () => {
+  for (const s of [
+    'Patient Ravi 40 male mobile nine eight seven six five four three two one zero',
+    'Patient Ravi 40 male mobile number 98 76 54 32 10', 'Patient Ravi 40 male mobile 9 8 7 6 5 4 3 2 1 0',
+    'नाम रवि 40 साल मोबाइल नंबर नौ आठ सात छह पांच चार तीन दो एक शून्य', 'Patient Ravi 40 male mobile +91 98765 43210',
+  ]) { const p = P(s).patient; assert.equal(p.phone, '9876543210', s); assert.equal(p.age, 40, s); }
+});
+
+test('"every 8 hours", "every 12 hours" are frequencies', () => {
+  assert.equal(P('Patient Ravi 40 male paracetamol 500 mg every 8 hours 3 days').medications[0].frequency, 'three times daily');
+  assert.equal(P('Patient Ravi 40 male amoxicillin 500 mg every 12 hours 5 days').medications[0].frequency, 'twice daily');
+});
+
+test('Review screen: patient details are never added as a medicine', () => {
+  const rec = { ...emptyRecord(), medications: [{ drug: 'Amoxicillin', strength: 500, unit: 'mg', frequency: 'three times daily', durationDays: 5 }] };
+  for (const s of ['age 50', 'age is 45', 'umar 45 saal', 'patient is 45 years old', 'height 160 cm', 'mobile 9876543210', '45 years male']) {
+    const c = parseCommand(s, rec);
+    assert.ok(c.type !== 'addMeds' && c.type !== 'setAttrs' && !c.ask, `${s} → ${JSON.stringify(c)}`);
+  }
+  assert.deepEqual(parseCommand('stop amoxicillin after 3 days', rec), { type: 'setDuration', index: 0, days: 3 });
+  assert.equal(parseCommand('stop amoxicillin', rec).type, 'removeMed');
+});
+
+test('An allergy the nurse heard reaches the doctor\'s Save gate', () => {
+  const draft = {
+    ...emptyRecord(), patient: { name: 'Asha', age: 30, sex: 'Female' },
+    transcript: 'Nurse intake: Patient Asha, 30, female, allergic to penicillin, fever 2 days',
+    medications: [{ drug: 'Amoxicillin', strength: 500, unit: 'mg', frequency: 'three times daily', durationDays: 5 }],
+  };
+  const v = validateRecord(draft);
+  assert.equal(v.ok, false);
+  assert.match(JSON.stringify(v), /allergic to penicillin/i);
+});
+
+test('Age in months said with "hai" or between commas', () => {
+  for (const s of ['patient ka naam Ravi hai 6 mahine', 'patient Ravi, 6 months, male']) assert.equal(P(s).patient.age, 0.5, s);
+});

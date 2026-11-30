@@ -7,7 +7,7 @@ import { romanizeIndic, skeleton } from './translit.js';
 import { KNOWN_DRUGS } from './known-drugs.js';
 
 // ---------- vocabulary ----------
-const DAY_UNITS = 'days?|din|dino|dinon|roju|rojulu|rojula';
+const DAY_UNITS = 'days?|din|dino|dinon|roju|rojuluga|rojulaga|rojulu|rojula';
 const WEEK_UNITS = 'weeks?|wks?|hafte|hafta|haftey|haftay|vaaram|varam|varalu|vaaralu|varala';
 const MONTH_UNITS = 'months?|mahine|mahina|nelalu|nela|nelala';
 const TIME_UNITS = `${DAY_UNITS}|${WEEK_UNITS}|${MONTH_UNITS}`;
@@ -33,6 +33,15 @@ const IN_NUMBERS = {
   enimidi: 8, tommidi: 9, padi: 10,
 };
 const IN_NUMBER_RE = new RegExp(`\\b(${Object.keys(IN_NUMBERS).join('|')})\\s+(${TIME_UNITS}|${COUNT_UNITS}|${AGE_UNITS}|${TABLET_UNITS})\\b`, 'gi');
+
+// A mobile number read out digit by digit, in English, Hindi or Telugu: "mobile nine eight seven ...".
+const DIGIT_WORDS = {
+  zero: '0', oh: '0', one: '1', two: '2', three: '3', four: '4', five: '5', six: '6', seven: '7', eight: '8', nine: '9',
+  shunya: '0', shuny: '0', shoonya: '0', ek: '1', do: '2', teen: '3', char: '4', chaar: '4', paanch: '5', panch: '5', chhe: '6', chhah: '6', che: '6', saat: '7', aath: '8', nau: '9',
+  sunna: '0', sunnaa: '0', okati: '1', rendu: '2', moodu: '3', mudu: '3', naalugu: '4', nalugu: '4', aidu: '5', ayidu: '5', aaru: '6', edu: '7', enimidi: '8', tommidi: '9',
+};
+const DIGIT_WORD = `(?:\\d|${Object.keys(DIGIT_WORDS).join('|')})`; // Hindi script comes back half digits, half words
+const PHONE_WORDS_RE = new RegExp(`\\b((?:phone|mobile|contact|cell)(?:\\s+(?:number|no|nambar|nembar))?(?:\\s+(?:is|hai))?\\s*:?\\s+)(${DIGIT_WORD}(?:[\\s,-]+${DIGIT_WORD}){9})\\b`, 'gi');
 
 // Dosing patterns read out digit by digit: "one zero one" = 1-0-1 (not 1+0+1 = 2).
 const SPELLED_DOSE = { zero: '0', one: '1', two: '2', half: '½' };
@@ -92,8 +101,16 @@ export function normalizeText(input) {
   t = t.replace(/(?<![\d,.])(\d{1,2})((?:,\d{2})+),(\d{3})(?![\d,])/g, (m, a, b, c) => a + b.replace(/,/g, '') + c);
   t = t.replace(/(?<![\d,.])(\d{1,3})((?:,\d{3})+)(?![\d,])/g, (m, a, b) => a + b.replace(/,/g, ''));
   t = t.replace(/\b(?:(?:a|one)\s+)?fortnight\b/gi, '2 weeks');
+  t = t.replace(/\bsaar(lu|le|la)\b/gi, 'sar$1'); // Telugu "rendu saarlu" = sarlu (times)
   t = t.replace(SPELLED_PATTERN_RE, (m, a, b, c) => [a, b, c].map((w) => SPELLED_DOSE[w.toLowerCase()]).join('-'));
+  t = t.replace(PHONE_WORDS_RE, (m, lead, digits) => lead + digits.toLowerCase().split(/[\s,-]+/).map((w) => DIGIT_WORDS[w] ?? w).join(''));
   t = t.replace(EN_NUMBER_RE, (m) => String(wordsToNumber(m)));
+  // Phone digits said in groups ("98 76 54 32 10", "9 8 7 6 5 4 3 2 1 0"): one 10-digit number.
+  t = t.replace(/\b(phone|mobile|contact|cell)((?:\s+(?:number|no|nambar|nembar))?(?:\s+(?:is|hai))?\s*:?\s*)((?:\+?91[\s-]*)?(?:\d[\s-]*){9}\d)(?![\d])/gi,
+    (m, k, mid, d) => k + mid + d.replace(/[\s-]/g, '').replace(/^\+?91(?=\d{10}$)/, ''));
+  // "one and a half days", "2 and a half years", Hindi "dedh" (1.5) and "dhai" (2.5) before a unit.
+  t = t.replace(/\b(\d+)\s+and\s+a\s+half\b/gi, (m, n) => `${n}.5`);
+  t = t.replace(/\b(dedh|dhai|adhai|dhaai|dhed)\s+(?=[a-z])/gi, (m, w) => (/^(?:dedh|dhed)$/i.test(w) ? '1.5 ' : '2.5 '));
   t = t.replace(IN_NUMBER_RE, (m, w, unit) => `${IN_NUMBERS[w.toLowerCase()]} ${unit}`);
   t = t.replace(SPACED_PATTERN_RE, '$1-$2-$3');
   for (const [re, code] of PHONETIC_CODES) t = t.replace(re, code);
@@ -115,11 +132,11 @@ const FREQ_RULES = [
   { re: /\b(?:after every (?:episode|loose (?:motion|stool)|vomit(?:ing)?|stool)|har (?:baar|dast|ulti) ke baad)\b/i, out: { frequency: 'after every episode', asNeeded: true } },
   { re: /\b(?:once (?:a|per) week|once in an? week|once weekly|weekly|hafte mein ek baar|hafte mein 1 baar|1 hafte mein 1 baar|vaaraniki okasari)\b/i, out: { frequency: 'once weekly' } },
   { re: /\b(?:sos|s\.o\.s|esaoes|esoes|prn|as needed|as required|when needed|if needed|when required|if required|whenever needed|zaroorat (?:ho )?(?:to|par)|zarurat (?:ho )?(?:to|par)|avasaram (?:aite|ayite)|avasaramaite)\b/i, out: { asNeeded: true } },
-  { re: /\b(?:qid|q\.i\.d|qds|four times(?: a| per)? day|four times daily|4 times(?: a| per)? day|4 times daily|4 (?:baar|bar|sarlu|sarle|sarla))\b/i, out: { frequency: 'four times daily' } },
-  { re: /\b(?:tds|t\.d\.s|tid|t\.i\.d|thrice(?: a day| daily)?|three times(?: a| per)? day|three times daily|3 times(?: a| per)? day|3 times daily|3 (?:baar|bar|sarlu|sarle|sarla)|subah[\s,-]+(?:(?:aur|and)\s+)?dopahar[\s,-]+(?:(?:aur|and)\s+)?(?:shaam|sham|raat)|morning,? afternoon,? (?:and )?(?:night|evening)|udayam[\s,-]+madhyahnam[\s,-]+(?:mariyu\s+)?(?:raatri|ratri|sayantram))\b/i, out: { frequency: 'three times daily' } },
-  { re: /\b(?:bd|b\.d|bid|b\.i\.d|twice(?: a day| daily)?|two times(?: a| per)? day|2 times(?: a| per)? day|2 times daily|2 (?:baar|bar|sarlu|sarle|sarla)|morning and (?:night|evening)|subah[\s,-]+(?:(?:aur|and|or)\s+)?(?:shaam|sham|raat)|(?:udayam|podduna)[\s,-]+(?:(?:mariyu|and)\s+)?(?:sayantram|saayantram|raatri|ratri))\b/i, out: { frequency: 'twice daily' } },
+  { re: /\b(?:qid|q\.i\.d|qds|four times(?: a| per)? day|four times daily|4 times(?: a| per)? day|4 times daily|4 (?:baar|bar|sarlu|sarle|sarla)|every 6 hours|6 hourly|q6h)\b/i, out: { frequency: 'four times daily' } },
+  { re: /\b(?:every 8 hours|8 hourly|q8h|tds|t\.d\.s|tid|t\.i\.d|thrice(?: a day| daily)?|three times(?: a| per)? day|three times daily|3 times(?: a| per)? day|3 times daily|3 (?:baar|bar|sarlu|sarle|sarla)|subah[\s,-]+(?:(?:aur|and)\s+)?dopahar[\s,-]+(?:(?:aur|and)\s+)?(?:shaam|sham|raat)|morning,? afternoon,? (?:and )?(?:night|evening)|udayam[\s,-]+madhyahnam[\s,-]+(?:mariyu\s+)?(?:raatri|ratri|sayantram))\b/i, out: { frequency: 'three times daily' } },
+  { re: /\b(?:every 12 hours|12 hourly|q12h|bd|b\.d|bid|b\.i\.d|twice(?: a day| daily)?|two times(?: a| per)? day|2 times(?: a| per)? day|2 times daily|2 (?:baar|bar|sarlu|sarle|sarla)|morning and (?:night|evening)|subah[\s,-]+(?:(?:aur|and|or)\s+)?(?:shaam|sham|raat)|(?:udayam|podduna)[\s,-]+(?:(?:mariyu|and)\s+)?(?:sayantram|saayantram|raatri|ratri))\b/i, out: { frequency: 'twice daily' } },
   { re: /\b(?:hs|h\.s|at bed ?time|bed ?time|at night|raat ko|raatri|once at night)\b/i, out: { frequency: 'at bedtime' } },
-  { re: /\b(?:od|o\.d|once(?: a| per)? day|once daily|daily once|one time(?: a| per)? day|1 (?:baar|bar|sarlu)|roju okasari|okasari|once|daily)\b/i, out: { frequency: 'once daily' } },
+  { re: /\b(?:every 24 hours|24 hourly|q24h|od|o\.d|once(?: a| per)? day|once daily|daily once|one time(?: a| per)? day|1 (?:baar|bar|sarlu)|roju okasari|okasari|once|daily)\b/i, out: { frequency: 'once daily' } },
   { re: /\b(?:stat|immediately)\b/i, out: { frequency: 'once (stat)' } },
 ];
 
@@ -574,7 +591,7 @@ const SYMPTOMS = [
   ['Chest pain', /\b(?:chest pain|chest heaviness|chest tightness|chest discomfort|heaviness in (?:the )?chest|seene mein dard|chhati mein dard|chhaati mein dard|chathi noppi|chaati noppi)\b/i],
   ['Burning urination', /\b(?:burning (?:urination|micturition)|burning while passing urine|peshab mein jalan|mootram manta|urine lo manta)\b/i],
   ['Rash / itching', /\b(?:rash|rashes|itching|itchy|khujli|kharish|duradalu|dhuradalu)\b/i],
-  ['Joint pain', /\b(?:joint pains?|jodon mein dard|jodo mein dard|keellu noppulu|kilu noppulu)\b/i],
+  ['Joint pain', /\b(?:joint pains?|jodon mein dard|jodo mein dard|ghutno mein dard|ghutne mein dard|ghutnon mein dard|keellu noppulu|kilu noppulu)\b/i],
   ['Acidity', /\b(?:acidity|heartburn|khatti dakar|gas trouble|gas problem)\b/i],
   ['Back pain', /\b(?:back pain|backache|kamar dard|kamar mein dard|nadumu noppi)\b/i],
 ];
@@ -617,10 +634,15 @@ function detectSymptoms(clause) {
   return out.sort((a, b) => a.at - b.at).map((s) => s.label);
 }
 
+// "joint pain since 2 years", "for 1.5 years", "2 saal se", "rendu samvatsaralu nundi": a duration, not an age.
+const YEAR_UNITS = 'years?|yrs?|saal|sal|varsham|samvatsaralu|samvatsaram|ella|endlu|yellu';
+const YEARS_SINCE_RE = new RegExp(`\\b(?:since|for|from|past|last)\\s+(\\d+(?:\\.\\d+)?)\\s*(?:${YEAR_UNITS})\\b|\\b(\\d+(?:\\.\\d+)?)\\s*(?:${YEAR_UNITS})\\s+(?:se|nundi|ninchi|from|back)\\b`, 'i');
 const SINCE_RE = new RegExp(`(\\d+(?:\\.\\d+)?)\\s*(${TIME_UNITS})\\b`, 'i');
 function detectSince(clause) {
   const m = clause.match(SINCE_RE);
   if (m) return Math.round(Number(m[1]) * unitToDays(m[2]));
+  const y = clause.match(YEARS_SINCE_RE);
+  if (y) return Math.round(Number(y[1] || y[2]) * 365);
   if (/\b(?:since yesterday|from yesterday|kal se|ninna nundi|ninnati nundi)\b/i.test(clause)) return 1;
   return null;
 }
@@ -629,14 +651,31 @@ function detectSince(clause) {
 const NAME_PREFIX = /^(?:(?:patient|pt)\b\.?\s*(?:(?:ka|ki|ke)\s+)?(?:(?:name|naam|peru)\b\s*)?|(?:name|naam|peru)\b\s*)(?:is|hai|:|-)?\s*/i;
 const HONORIFIC_PRE = /^(?:mr|mrs|ms|miss|smt|shri|sri|shrimati|kumari|master|baby|dr)\.?\s+/i;
 const HONORIFIC_POST = /\s+(?:garu|gaaru|ji|jee|sir|madam|amma|anna|akka|bhai|bhaiya|behen|didi|aunty|uncle)$/i;
-const AGE_RE = new RegExp(`\\b(?:aged?\\s*(?:is|:)?\\s*)?(\\d{1,3})\\s*(?:${AGE_UNITS})\\b`, 'i');
+const AGE_RE = new RegExp(`\\b(?:aged?\\s*(?:is|:)?\\s*)?(\\d{1,3}(?:\\.\\d)?)\\s*(?:${AGE_UNITS})\\b`, 'gi');
+// The first age in a clause that is not a duration ("since 2 years", "2 saal se").
+function matchAge(c) {
+  for (const m of c.matchAll(AGE_RE)) {
+    const before = c.slice(0, m.index);
+    const after = c.slice(m.index + m[0].length);
+    if (/\b(?:since|for|from|past|last)\s*$/i.test(before) || /^\s*(?:se|nundi|ninchi|from|back|ago)\b/i.test(after)) continue;
+    return m;
+  }
+  return null;
+}
 const AGE_PREFIX_RE = /\baged?\s*(?:is|:)?\s*(\d{1,3})\b/i;
-const SEX_WORDS = /\b(?:male|female|man|woman|lady|boy|girl|purush|mahila|aurat|ladka|ladki|abbayi|ammayi)\b/gi;
+// Babies: "6 months", "age 6 months", "6 mahine ka bachcha", "6 nelala papa". Only after an age word or
+// before a baby/old word, so "cough for 2 months" stays a duration. Stored as years (6 months = 0.5).
+const MONTH_AGE = '(\\d{1,2})\\s*(?:months?|mahine|mahina|nelalu|nela|nelala)';
+const AGE_MONTHS_RE = new RegExp(`\\b(?:aged?|umar|umr|umra|vayasu|aayu)\\s*(?:is|:)?\\s*${MONTH_AGE}\\b|\\b${MONTH_AGE}\\s*(?:old|ka|ki|ke|baby|bachcha|bacha|bachchi|papa|baabu|babu)\\b`, 'i');
+// Right after "6 months" these mean it is the age: "6 months male", "6 months old", "6 mahine ka bachcha".
+const AGE_WORD_AFTER = /^(?:male|female|boy|girl|baby|old|ka|ki|ke|purush|mahila|ladka|ladki|bachcha|bacha|bachchi|papa|babu|baabu|abbayi|ammayi|aada|maga|magavadu|m|f)$/i;
+const monthsToYears = (m) => Math.round((Number(m) / 12) * 100) / 100;
+const SEX_WORDS = /\b(?:male|female|man|woman|lady|boy|girl|purush|mahila|aurat|ladka|ladki|abbayi|ammayi|aada|aadadi|aadavaru|magavaru|magavadu|maga)\b/gi;
 const NOT_A_NAME = /^(?:and|temp|temperature|weight|wt|pulse|spo2|oxygen|height|mobile|phone|contact|advice|advise|diagnosis|dx|drink|note|notes|vitals|aur|with|has|having|complains|c\/o|age|aged|years?|male|female|the|a|an|for|since|of|prescribe|start|give|review|patient|sugar|bp|levels?|no|yes|ok|hai|ka|ki|ke|peru|naam)$/i;
 
 function detectSex(text) {
-  if (/\b(?:female|woman|lady|girl|mahila|aurat|ladki|ammayi)\b/i.test(text)) return 'Female';
-  if (/\b(?:male|man|boy|purush|ladka|abbayi)\b/i.test(text)) return 'Male';
+  if (/\b(?:female|woman|lady|girl|mahila|aurat|ladki|ammayi|aada|aadadi|aadavaru)\b/i.test(text)) return 'Female';
+  if (/\b(?:male|man|boy|purush|ladka|abbayi|magavaru|magavadu|maga)\b/i.test(text)) return 'Male';
   const m = text.match(/\b\d{1,3}\s*(?:years?|yrs?|y)?\s*[/,]?\s*(m|f)\b/i);
   if (m) return m[1].toLowerCase() === 'm' ? 'Male' : 'Female';
   return '';
@@ -664,7 +703,17 @@ function extractName(clause, hasPrefix) {
   if (/^(?:garu|gaaru|ji|jee)$/i.test(name)) name = '';
   let age = null;
   const restTokens = tokens.slice(i);
-  if (restTokens[0] && /^\d{1,3}$/.test(restTokens[0]) && Number(restTokens[0]) <= 120) {
+  while (/^(?:hai|is|garu|gaaru|ji)$/i.test(restTokens[0] || '') && /^\d/.test(restTokens[1] || '')) restTokens.shift(); // "naam Ravi hai 6 mahine"
+  const durationNext = /^(?:days?|din|dino|dinon|roju|rojulu|rojula|rojuluga|weeks?|hafte|hafta|vaaram|varam|varalu|hours?|ghante)$/i.test(restTokens[1] || '')
+    || (/^(?:months?|mahine|mahina|nelalu|nela|nelala)$/i.test(restTokens[1] || '') && !AGE_WORD_AFTER.test(restTokens[2] || '')
+      && detectSymptoms(restTokens.slice(2, 4).join(' ')).length > 0) // "Ravi 3 months cough": a duration
+    || /^(?:se|nundi|ninchi|from|back)$/i.test(restTokens[2] || '');
+  if (durationNext) {
+    // a duration, left in the rest for the complaint
+  } else if (restTokens[0] && /^\d{1,2}$/.test(restTokens[0]) && /^(?:months?|mahine|mahina|nelalu|nela|nelala)$/i.test(restTokens[1] || '')) {
+    age = monthsToYears(restTokens.shift()); // "Ravi 6 months": a baby, not 6 years
+    restTokens.shift();
+  } else if (restTokens[0] && /^\d{1,3}(?:\.\d)?$/.test(restTokens[0]) && Number(restTokens[0]) <= 120) {
     age = Number(restTokens.shift());
   }
   return { name: titleCase(name), age, rest: restTokens.join(' ') };
@@ -694,10 +743,17 @@ function parseHeader(header, expectName = true) {
       }
     }
     if (patient.age == null) {
-      const am = c.match(AGE_RE) || c.match(AGE_PREFIX_RE);
+      const mm = c.match(AGE_MONTHS_RE);
+      if (mm) { patient.age = monthsToYears(mm[1] || mm[2]); c = c.replace(mm[0], ' '); }
+    }
+    if (patient.age == null) {
+      const am = matchAge(c) || c.match(AGE_PREFIX_RE);
       if (am && Number(am[1]) <= 120) {
         patient.age = Number(am[1]);
         c = c.replace(am[0], ' ');
+      } else if (idx <= 2 && /^\s*\d{1,2}\s*(?:months?|mahine|mahina|nelalu|nela|nelala)(?:\s+old)?\s*$/i.test(c)) {
+        patient.age = monthsToYears(c.match(/\d+/)[0]); // "Ravi, 6 months, male"
+        c = '';
       } else if (/^\s*\d{1,3}\s*$/.test(c) && Number(c) <= 120 && idx <= 2) {
         patient.age = Number(c);
         c = '';
@@ -1091,6 +1147,8 @@ const STOP_VERB_RE = /^(?:stop|band karo|band kar do|band kijiye|band|vaddu|aapa
 const COMPOUND_EDIT_RE = /\b(?:add|give|start|prescribe)\b.*\b(?:and|aur|then|also|plus)\s+(?:please\s+)?(?:remove|delete|drop|stop|discontinue|cancel|omit|hatao|hata do)\b|\b(?:remove|delete|drop|stop|discontinue|cancel|omit)\b.*\b(?:and|aur|then|also|plus)\s+(?:please\s+)?(?:add|give|start|prescribe)\b/;
 const CHANGE_TO_NUMBER_RE = /\b(?:change|make|set)\s+(?:the\s+)?(?:dose\s+(?:of\s+)?)?([a-z][a-z +-]*?)\s+(?:(?:to|as|into)\s+)?(\d+(?:\.\d+)?)(?![\d.-])(?:\s*([a-z]+))?/;
 // Commands are short, so any correction word with two durations means the last one wins.
+// Patient details said on the review screen ("age 50", "umar 45 saal", "mobile 98..."): never a medicine.
+const PATIENT_DETAIL_RE = /\b(?:age|aged|umar|umr|umra|vayasu|aayu|height|mobile|phone|contact|years? old|male|female|purush|mahila|aurat|ladka|ladki)\b|\b\d{1,3}(?:\.\d)?\s*(?:years?|yrs?|saal|sal|varsham|samvatsaralu|ella|endlu|yellu|months? old)\b|\b[6-9]\d{9}\b/;
 const COMMAND_CORRECTION_RE = /\b(?:no|nahi|nahin|nai|kaadu|kadu|sorry|make it|change(?: it)? to|i mean|actually|correction|scratch that)\b/i;
 const EDIT_PRONOUN_RE = /\b(?:make|change|set)\s+(?:it|that|this|the dose|dose)\b/;
 const TIME_UNIT_WORD_RE = new RegExp(`^(?:${TIME_UNITS})$`);
@@ -1139,6 +1197,11 @@ export function parseCommand(rawText, record) {
   }
   // Removing one medicine is checked before Discard, so "cancel cetirizine" never discards the visit.
   m = t.match(REMOVE_PRE_RE);
+  const stopAfter = m && /^(?:stop|discontinue|band karo|band kar do)$/.test(m[1]) && t.match(new RegExp(`\\b(?:after|in|till|until)\\s+(\\d+(?:\\.\\d+)?)\\s*(${TIME_UNITS})\\b`));
+  if (stopAfter) {
+    const i = matchMedicationIndex(m[2], record);
+    if (i >= 0) return { type: 'setDuration', index: i, days: Math.round(Number(stopAfter[1]) * unitToDays(stopAfter[2])) };
+  }
   if (m) {
     const r = removalCommand(m[2], m[1], record);
     if (r) return r;
@@ -1208,7 +1271,8 @@ export function parseCommand(rawText, record) {
   // Vitals, complaints, a diagnosis or advice said on their own ("pulse 96", "BP 120 by 80", "cough for 3 days")
   // are not medicine details: leave them to the app, which reads them like dictation.
   const clinical = parseTranscript(t, { expectName: false });
-  if (named < 0 && !clinical.medications.length && (clinical.findings.length || clinical.complaints.length || clinical.diagnosis || clinical.advice.length)) {
+  if (named < 0 && !clinical.medications.length && (clinical.findings.length || clinical.complaints.length || clinical.diagnosis || clinical.advice.length
+    || PATIENT_DETAIL_RE.test(t))) {
     return { type: 'unknown' };
   }
   // Several details of one medicine at once ("650 mg twice a day after food", "khane ke baad 5 din").

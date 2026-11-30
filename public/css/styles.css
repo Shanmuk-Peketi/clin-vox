@@ -151,7 +151,10 @@ textarea { resize: vertical; line-height: 1.5; }
 .row { display: flex; gap: 12px; flex-wrap: wrap; align-items: flex-end; margin-bottom: 8px; }
 .f { display: flex; flex-direction: column; gap: 4px; font-size: 0.85rem; font-weight: 600; color: var(--ink-2); }
 .f-grow { flex: 1 1 220px; }
-.f-age { width: 90px; }
+.f-age { width: 170px; }
+.age-pair { display: flex; gap: 4px; }
+.age-pair input { width: 70px; min-width: 0; }
+.age-pair select { flex: 1; min-width: 0; }
 .f-sex { width: 120px; }
 .f-follow { width: 180px; }
 .f small { font-weight: 400; }

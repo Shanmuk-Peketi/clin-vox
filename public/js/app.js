@@ -4,6 +4,7 @@ import {
   validateRecord, buildReadBack, buildRxText, sanitizeRecord, applyUnitAssumptions, applyRecordPatch, shiftFieldPaths,
   FREQUENCIES, UNITS, formatDose, formatFrequency, formatDuration, formatDays, formatDate, addDays,
   emptyRecord, patientHistory, normalizePhone, pruneAcknowledgements, shiftAcknowledgements,
+  formatAge,
 } from './clinical.js';
 import {
   Listener, speak as speakNow, stopSpeaking, isSpeaking, recognitionsLive, recognitionSupported, synthesisSupported,
@@ -428,7 +429,7 @@ function opdSummary() {
 function visitRow(v) {
   const meds = (v.medications || []).map((m) => m.drug).join(', ') || 'No medicines';
   const isToday = new Date(v.confirmedAt).toDateString() === new Date().toDateString();
-  const sub = [v.patient?.age != null ? `${v.patient.age} yrs` : '', v.patient?.sex].filter(Boolean).join(' · ');
+  const sub = [formatAge(v.patient?.age), v.patient?.sex].filter(Boolean).join(' · ');
   return `<button class="visit" type="button" data-visit="${esc(v.id)}">
       <span class="visit-time">${timeOf(v.confirmedAt)}<small>${isToday ? 'today' : formatDate(v.confirmedAt)}</small></span>
       <span class="visit-name">${esc(v.patient?.name || 'Unnamed')}<small>${esc(sub)}</small></span>
@@ -490,7 +491,7 @@ function queueInfo() {
 const isReady = (a) => a.status === 'ready' || a.status === 'done';
 const vitalsOf = (x) => (x.findings || []).join(' · ');
 const complaintsOf = (x) => (x.complaints || []).map((c) => c.symptom + (c.durationDays ? ` (${formatDays(c.durationDays)})` : '')).join(', ');
-const whoLine = (p = {}) => [p.age != null && p.age !== '' ? `${p.age} yrs` : '', p.sex, p.phone ? `📞 ${p.phone}` : ''].filter(Boolean).join(' · ');
+const whoLine = (p = {}) => [formatAge(p.age), p.sex, p.phone ? `📞 ${p.phone}` : ''].filter(Boolean).join(' · ');
 
 function queueRow(a, info, forDoctor) {
   const status = {
@@ -776,7 +777,8 @@ async function startConsult(appt) {
   d.notes = appt.notes ? `Nurse: ${appt.notes}` : '';
   state.draft = {
     ...d, id: newId(), kind: 'consult', appointmentId: appt.id, token: appt.token,
-    transcript: '', language: state.language, intakeLanguage: appt.language || '', source: 'rules', createdAt: Date.now(), status: 'draft',
+    // The nurse's intake words travel with the patient, so an allergy she heard reaches the doctor's safety checks.
+    transcript: appt.transcript ? `Nurse intake: ${appt.transcript}` : '', language: state.language, intakeLanguage: appt.language || '', source: 'rules', createdAt: Date.now(), status: 'draft',
   };
   state.flow = 'consult';
   state.appendMode = false;
@@ -1263,7 +1265,7 @@ function renderReview() {
           <legend>Patient</legend>
           <div class="row">
             <label class="f f-grow">Name<input data-path="patient.name" value="${esc(d.patient.name)}" placeholder="Patient name"></label>
-            <label class="f f-age">Age<input data-path="patient.age" type="number" min="0" max="120" value="${d.patient.age ?? ''}"></label>
+            ${ageInputs(d.patient.age)}
             <label class="f f-sex">Sex<select data-path="patient.sex">${['', 'Male', 'Female', 'Other'].map((x) => `<option value="${x}" ${x === d.patient.sex ? 'selected' : ''}>${x || '—'}</option>`).join('')}</select></label>
             <label class="f f-phone">Mobile<input data-path="patient.phone" type="tel" inputmode="numeric" value="${esc(d.patient.phone)}" placeholder="10 digits"></label>
           </div>
@@ -1381,6 +1383,18 @@ function setPath(obj, path, value) {
   cur[keys[keys.length - 1]] = value;
 }
 
+// Age: a number and a months/years choice. A baby's age (under 2, not whole years) is shown in months.
+function ageInputs(age) {
+  const n = age == null || age === '' ? null : Number(age);
+  const months = n != null && n < 2 && !Number.isInteger(n);
+  const shown = n == null ? '' : months ? Math.round(n * 12) : n;
+  return `<div class="f f-age"><label for="age-value">Age</label><div class="age-pair">
+      <input id="age-value" data-path="patient.age" type="number" min="0" max="120" step="any" value="${shown}" aria-label="Age">
+      <select id="age-unit" data-path="patient.age" aria-label="Age in months or years">
+        <option value="years"${months ? '' : ' selected'}>years</option><option value="months"${months ? ' selected' : ''}>months</option>
+      </select></div></div>`;
+}
+
 function onFieldInput(e) {
   const el = e.target;
   const path = el.dataset?.path;
@@ -1388,6 +1402,11 @@ function onFieldInput(e) {
   const d = state.draft;
   let value;
   if (el.type === 'checkbox') value = el.checked;
+  else if (path === 'patient.age') {
+    // Age box + months/years: stored in years (6 months = 0.5).
+    const n = $('#age-value')?.value ?? '';
+    value = n === '' ? null : (($('#age-unit')?.value === 'months') ? Math.round((Number(n) / 12) * 100) / 100 : Number(n));
+  }
   else if (el.type === 'number') value = el.value === '' ? null : Number(el.value);
   else value = el.value;
 
@@ -1552,7 +1571,7 @@ function updateCommandButton() {
 function buildIntakeReadBack(d) {
   const v = validateIntake(d);
   const p = d.patient || {};
-  const parts = [[p.name, p.age != null && p.age !== '' ? `${p.age} years` : '', p.sex].filter(Boolean).join(', ')];
+  const parts = [[p.name, formatAge(p.age).replace(/yrs?$/, (w) => (w === 'yr' ? 'year' : 'years')), p.sex].filter(Boolean).join(', ')];
   if (d.complaints.length) parts.push(d.complaints.map((c) => c.symptom + (c.durationDays ? ` for ${formatDays(c.durationDays)}` : '')).join(', '));
   if (d.findings.length) parts.push(d.findings.join(', ').replace(/mmHg/g, '').replace(/°F/g, ' degrees').replace(/\/min/g, ''));
   parts.push(v.ok ? 'Say Send to send to the doctor.' : v.blocking[0].ask);
@@ -1865,7 +1884,7 @@ function handleCommand(text, { quiet = false, cmd: given } = {}) {
       const found = [
         ...extra.complaints.map((c) => c.symptom), ...extra.findings, extra.diagnosis && `Diagnosis ${extra.diagnosis}`,
         ...extra.medications.map((m) => m.drug), ...extra.advice.map((a) => `Advice: ${a}`), extra.followUpDays != null && `Review in ${formatDays(extra.followUpDays)}`,
-        p.age != null && `Age ${p.age}`, p.sex, p.phone && `Mobile ${p.phone}`,
+        p.age != null && p.age !== '' && `Age ${formatAge(p.age)}`, p.sex, p.phone && `Mobile ${p.phone}`,
       ].filter(Boolean);
       if (found.length) {
         const merged = mergeRecords(d, extra);
@@ -2153,7 +2172,7 @@ function renderRx() {
         <div class="rx-doc"><strong>${esc(s.doctorName)}</strong><span>Reg. No. ${esc(s.registrationNo)}</span></div>
       </header>
       <div class="rx-patient">
-        <div><strong>${esc(p.name || '—')}</strong>${p.age != null ? ` · ${esc(p.age)} yrs` : ''}${p.sex ? ` · ${esc(p.sex)}` : ''}</div>
+        <div><strong>${esc(p.name || '—')}</strong>${p.age != null && p.age !== '' ? ` · ${esc(formatAge(p.age))}` : ''}${p.sex ? ` · ${esc(p.sex)}` : ''}</div>
         <div>${formatDate(when)} · ${timeOf(when)}</div>
       </div>
       ${line('Complaints', (rec.complaints || []).map((c) => c.symptom + (c.durationDays ? ` (${formatDays(c.durationDays)})` : '')).join(', '))}

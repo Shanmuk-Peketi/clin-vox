@@ -372,13 +372,17 @@ async function handleClinicApi(req, res, url) {
     // One-time move of visits saved in a browser (earlier versions) into the clinic store.
     const b = await body(5 * 1024 * 1024);
     let added = 0;
+    let skipped = 0;
     for (const v of Array.isArray(b.visits) ? b.visits : []) {
       if (!v || typeof v !== 'object' || !v.id || db.visits.some((x) => x.id === String(v.id))) continue;
-      db.visits.push(cleanVisit(v, String(v.id).slice(0, 80)));
+      const visit = cleanVisit(v, String(v.id).slice(0, 80));
+      // Same Save gate as PUT /api/visits: an incomplete prescription is never stored as confirmed.
+      if (!validateRecord({ ...visit, acknowledged: visit.acknowledged ?? (Array.isArray(v.acknowledged) ? v.acknowledged.map(String) : []) }).ok) { skipped++; continue; }
+      db.visits.push(visit);
       added++;
     }
     if (added) await saveDb();
-    send(res, 200, { added });
+    send(res, 200, { added, skipped });
     return true;
   }
   send(res, 405, { error: 'method_not_allowed' });

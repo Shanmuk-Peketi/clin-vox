@@ -174,7 +174,11 @@ test('clinic store: PIN, same-origin and JSON are enforced; import is de-duplica
   assert.equal((await api(base, '/api/clinic', 'GET', null, { ...pin, Origin: 'https://evil.example' })).status, 403);
   const plain = await fetch(`${base}/api/visits/x`, { method: 'PUT', headers: { ...pin, 'Content-Type': 'text/plain' }, body: '{}' });
   assert.equal(plain.status, 415);
-  const visits = [{ id: 'a', patient: { name: 'A' } }, { id: 'b', patient: { name: 'B' } }];
-  assert.equal((await (await api(base, '/api/import', 'POST', { visits }, pin)).json()).added, 2);
+  const med = { drug: 'Paracetamol', strength: 650, unit: 'mg', frequency: 'twice daily', durationDays: 5 };
+  const visits = [{ id: 'a', patient: { name: 'A' }, medications: [med] }, { id: 'b', patient: { name: 'B' }, medications: [med] },
+    { id: 'c', patient: { name: 'C' }, medications: [{ drug: 'Paracetamol' }] }]; // incomplete: same Save gate as PUT
+  const first = await (await api(base, '/api/import', 'POST', { visits }, pin)).json();
+  assert.equal(first.added, 2);
+  assert.equal(first.skipped, 1);
   assert.equal((await (await api(base, '/api/import', 'POST', { visits }, pin)).json()).added, 0);
 });

@@ -118,6 +118,15 @@ const num = (v) => {
 };
 const arr = (v) => (Array.isArray(v) ? v : []);
 
+/** "45 yrs", or "6 months" for a baby (age is stored in years, so 6 months = 0.5). */
+export function formatAge(age) {
+  if (age == null || age === '') return '';
+  const n = Number(age);
+  if (!Number.isFinite(n)) return String(age);
+  if (n < 2 && !Number.isInteger(n)) { const m = Math.round(n * 12); return `${m} month${m === 1 ? '' : 's'}`; }
+  return n === 1 ? '1 yr' : `${n} yrs`;
+}
+
 // Coerce anything (e.g. an AI model's JSON) into the record shape the app expects.
 // Prescription shorthand sent by an AI model or another client ("QID", "b.d.") is stored as the full
 // frequency, so the dose-limit checks and the printed prescription always see the same value.
@@ -488,7 +497,7 @@ function sentenceCase(s) {
 export function buildReadBack(record, validation = validateRecord(record)) {
   const parts = [];
   const p = record.patient || {};
-  parts.push([p.name || 'Patient name not given', p.age != null ? String(p.age) : ''].filter(Boolean).join(', '));
+  parts.push([p.name || 'Patient name not given', formatAge(p.age).replace(/ yrs$/, '')].filter(Boolean).join(', '));
 
   const groups = new Map();
   for (const c of record.complaints || []) {
@@ -542,7 +551,7 @@ export function buildRxText(record, settings = {}) {
   const lines = [];
   lines.push(`${settings.clinicName || 'Clinic'}: ${settings.doctorName || ''}${settings.registrationNo ? ` (Reg. ${settings.registrationNo})` : ''}`.trim());
   lines.push(`Date: ${formatDate(when)}`);
-  lines.push(`Patient: ${p.name || '—'}${p.age != null ? `, ${p.age} yrs` : ''}${p.sex ? `, ${p.sex}` : ''}`);
+  lines.push(`Patient: ${p.name || '—'}${p.age != null && p.age !== '' ? `, ${formatAge(p.age)}` : ''}${p.sex ? `, ${p.sex}` : ''}`);
   if (record.complaints?.length) lines.push(`Complaints: ${record.complaints.map((c) => c.symptom + (c.durationDays ? ` (${formatDays(c.durationDays)})` : '')).join(', ')}`);
   if (record.findings?.length) lines.push(`Findings: ${record.findings.join(', ')}`);
   if (record.diagnosis) lines.push(`Diagnosis: ${record.diagnosis}`);
