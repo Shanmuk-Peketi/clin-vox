@@ -210,3 +210,13 @@ test('thousands separators are one number, a spoken list is not', async () => {
   assert.equal(med('Vitamin D3 1,00,000 units once').strength, 100000);
   assert.equal(med('Paracetamol 500, no, 650 mg twice daily for 3 days').strength, 650);
 });
+
+test('Nurse: "print and hand over" and "hand over" by voice, in English, Hindi and Telugu', () => {
+  const nurse = (s) => parseWake(s, { role: 'nurse', awake: true })?.intent ?? null;
+  for (const s of ['print and hand over', 'ClinVox print and hand over', 'प्रिंट करो और हैंड ओवर करो', 'प्रिंट करके दे दो',
+    'print aur de do', 'ప్రింట్ చేసి ఇవ్వండి', 'ప్రింట్ చేసి హ్యాండ్ ఓవర్ చేయండి']) assert.equal(nurse(s), 'printHandover', s);
+  for (const s of ['hand over', 'handed over', 'हैंड ओवर', 'पेशेंट को दे दो', 'హ్యాండ్ ఓవర్', 'ఇచ్చేశాను']) assert.equal(nurse(s), 'handover', s);
+  for (const s of ['print', 'print it', 'ClinVox print']) assert.equal(nurse(s), 'print', s);
+  assert.equal(parseWake('hand over', { role: 'doctor', awake: true }), null); // the doctor never hands over
+  assert.equal(parseWake('hand over', { role: 'nurse' }), null); // hands-free: only after "ClinVox"
+});

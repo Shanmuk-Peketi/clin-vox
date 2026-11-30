@@ -338,6 +338,8 @@ async function runWakeIntent(intent) {
     return;
   }
   if (intent === 'print') { printNextReady(); return; }
+  if (intent === 'printHandover') { printNextReady({ handover: true }); return; }
+  if (intent === 'handover') { handOverByVoice(); return; }
   if (intent === 'next' && !queueInfo().waiting.length) {
     toast('Nobody is waiting.', 'info');
     speak('Nobody is waiting.');
@@ -363,13 +365,62 @@ async function runWakeIntent(intent) {
   if (state.view === 'capture' && handsFreeOn()) startListening(); // as if the mic were tapped
 }
 
-// Nurse: "ClinVox, print" prints the oldest prescription that is ready and not printed yet.
-function printNextReady() {
+// The prescription open on screen (nurse), if it has not been handed over yet.
+function shownReadyAppt() {
+  if (state.view !== 'rx' || !state.rxId) return null;
+  const a = apptForVisit(state.rxId);
+  return a && a.status !== 'completed' ? a : null;
+}
+
+// Nurse: "print" prints the prescription on screen, else the oldest one ready and not printed yet.
+// "print and hand over" also marks it handed over once the print dialog closes.
+function printNextReady({ handover = false } = {}) {
   const ready = state.appointments.filter((a) => isReady(a) && a.visitId && !a.printedAt).sort((a, b) => (a.doneAt || 0) - (b.doneAt || 0));
-  const a = ready[0];
+  const a = shownReadyAppt() || ready[0];
   if (!a) { toast('Nothing is ready to print.', 'info'); speak('Nothing is ready to print.'); return; }
-  toast(`🖨 Printing Token ${a.token}: ${a.patient?.name || ''}`, 'ok');
-  printFromDesk(a.id, { backToDesk: true });
+  toast(`🖨 Printing Token ${a.token}: ${a.patient?.name || ''}${handover ? ', then handing over' : ''}`, 'ok');
+  printFromDesk(a.id, { backToDesk: true, handover });
+}
+
+// Nurse: "hand over" / "de diya" / "ichcheshanu": the prescription on screen, else the one printed last.
+function handOverByVoice() {
+  const ready = state.appointments.filter((a) => isReady(a) && a.visitId);
+  const printed = ready.filter((a) => a.printedAt).sort((a, b) => (b.printedAt || 0) - (a.printedAt || 0));
+  const a = shownReadyAppt() || printed[0] || (ready.length === 1 ? ready[0] : null);
+  if (!a) {
+    const msg = ready.length ? 'Print it first, or say print and hand over.' : 'Nothing is waiting to be handed over.';
+    toast(msg, 'info'); speak(msg); return;
+  }
+  markHandedOver(a.id, { spoken: true });
+}
+
+// The 🎙 button on the nurse desk and the prescription page: one command, no wake word needed.
+const NURSE_VOICE_HELP = 'Say “print”, “print and hand over” or “hand over” (English, Hindi or Telugu)';
+function nurseVoiceButton() {
+  return micAvailable() ? `<button class="btn btn-voice" type="button" id="btn-nurse-voice" title="${esc(NURSE_VOICE_HELP)}">🎙 Print / hand over by voice</button>` : '';
+}
+function nurseVoiceCommand(btn) {
+  if (state.nurseVoice) { state.nurseVoice.stop(); return; }
+  stopSpeaking();
+  let heard = '';
+  const listener = new Listener({
+    lang: state.language,
+    processLocally: speechMode() === 'local',
+    onStart: () => { btn?.classList.add('is-on'); toast(`🎙 ${NURSE_VOICE_HELP}`, 'info'); },
+    onInterim: (t) => { heard = t || heard; },
+    onFinal: (t) => { heard = t || heard; if (heard.trim()) listener.stop(); }, // one command, then act on it
+    onEnd: () => {
+      state.nurseVoice = null;
+      btn?.classList.remove('is-on');
+      if (!heard.trim()) { toast('Nothing heard.', 'info'); return; }
+      const hit = parseWake(heard, { role: 'nurse', awake: true });
+      if (hit && ['print', 'printHandover', 'handover'].includes(hit.intent)) runWakeIntent(hit.intent);
+      else { toast(`Not understood: “${heard}”. ${NURSE_VOICE_HELP}.`, 'warn'); speak('Say print, or print and hand over, or hand over.'); }
+    },
+    onError: (code) => { if (code !== 'no-speech' && code !== 'aborted') toast(speechErrorMessage(code), 'warn'); },
+  });
+  state.nurseVoice = listener;
+  if (!listener.start()) { state.nurseVoice = null; toast('Could not start the microphone.', 'warn'); }
 }
 
 // Hands-free dictation said nothing ("done" straight away, or a long silence): go back where it started.
@@ -573,7 +624,7 @@ function renderNurseHome() {
       <button class="btn btn-primary btn-xl" id="btn-intake" type="button"><span aria-hidden="true">🎙</span> New patient intake</button>
     </div>
     <div class="card card-ready" id="ready-card">
-      <div class="card-head"><h2>🖨 From the doctor: ready to print</h2><span class="muted" id="ready-count"></span></div>
+      <div class="card-head"><h2>🖨 From the doctor: ready to print</h2><span class="muted" id="ready-count"></span>${nurseVoiceButton()}</div>
       <div id="ready" class="queue"></div>
     </div>
     <div class="card">
@@ -583,6 +634,8 @@ function renderNurseHome() {
     </div>
     ${searchCard()}`;
   $('#btn-intake').onclick = startIntake;
+  const nv = $('#btn-nurse-voice');
+  if (nv) nv.onclick = () => nurseVoiceCommand(nv);
   bindHomeCommon();
 }
 
@@ -2042,22 +2095,25 @@ function apptForVisit(visitId) {
   return state.appointments.find((a) => a.visitId === visitId) || null;
 }
 
-async function printFromDesk(apptId, { backToDesk = false } = {}) {
+async function printFromDesk(apptId, { backToDesk = false, handover = false } = {}) {
   const a = state.appointments.find((x) => x.id === apptId);
   if (!a?.visitId) return;
   state.rxId = a.visitId;
   show('rx');
-  setTimeout(() => {
-    window.print();
-    updateAppointment(a.id, { printed: true }).then(() => refreshClinic()).catch(() => {});
+  setTimeout(async () => {
+    window.print(); // returns when the print dialog closes
+    const printed = updateAppointment(a.id, { printed: true }).catch(() => {});
+    if (handover) { await printed; markHandedOver(a.id, { spoken: true }); return; }
+    printed.then(() => refreshClinic());
     if (backToDesk && state.view === 'rx') show('home'); // "ClinVox, print": back to listening on the desk
   }, 300);
 }
 
-async function markHandedOver(apptId) {
+async function markHandedOver(apptId, { spoken = false } = {}) {
   try {
     const a = await updateAppointment(apptId, { status: 'completed' });
     toast(`Token ${a.token}: ${a.patient?.name || ''} handed over. Done.`, 'ok');
+    if (spoken) speak(`Token ${a.token} handed over.`);
     await refreshClinic();
     if (state.view === 'home') updateDesk();
     else show('home');
@@ -2162,6 +2218,7 @@ function renderRx() {
       ${state.role === 'nurse' ? '' : '<button class="btn" id="btn-edit" type="button">✏️ Edit / add more</button>'}
       ${state.role === 'nurse' && apptForVisit(rec.id) && apptForVisit(rec.id).status !== 'completed' ? '<button class="btn btn-success" id="btn-handover" type="button">✓ Handed over</button>' : ''}
       ${state.role === 'doctor' ? '' : '<button class="btn" id="btn-print" type="button">🖨 Print / save PDF</button>'}
+      ${state.role === 'nurse' && apptForVisit(rec.id) && apptForVisit(rec.id).status !== 'completed' ? nurseVoiceButton() : ''}
       <button class="btn" id="btn-copy" type="button">Copy as text</button>
       <button class="btn" id="btn-fhir" type="button">Export FHIR R4 JSON</button>
       <button class="btn btn-ghost" id="btn-all" type="button">All visits</button>
@@ -2196,6 +2253,8 @@ function renderRx() {
     else if (state.role) show('home');
     else startNew();
   };
+  const nv = $('#btn-nurse-voice');
+  if (nv) nv.onclick = () => nurseVoiceCommand(nv);
   const handover = $('#btn-handover');
   if (handover) handover.onclick = () => markHandedOver(apptForVisit(rec.id).id);
   if (!$('#btn-edit')) { bindRxRest(rec, s, p, when); return; }

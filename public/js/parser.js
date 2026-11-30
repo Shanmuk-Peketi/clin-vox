@@ -1320,11 +1320,19 @@ const WAKE_RE = new RegExp(`^(?:(?:hey|hi|hello|ok|okay)\\s+)?${WAKE_WORD}(?![a-
 const WAKE_LEAD_FILLER_RE = /^(?:please|pls|plz|kindly|ok|okay|ji)(?:\s+|$)/;
 const WAKE_TAIL_FILLER_RE = /(?:^|\s+)(?:please|pls|plz|ji|now|sir|madam|thanks|thank you|garu|andi)$/;
 const NEW_WORD = '(?:a\\s+)?(?:new|naya|nayi|nya|kotha|kotta|kottha|nyu)';
+// Nurse desk: print the prescription and hand it over (English, Hindi and Telugu, as romanized).
+const NURSE_PRINT = '(?:print|prent)(?: (?:it|this|the prescription|prescription|next|the next one))?';
+const NURSE_VERB = '(?:karo|kar do|kardo|karein|kijiye|kar dijiye|cheyandi|cheyyandi|cheyi|chey|cheyyi|please)';
+const NURSE_HANDOVER = '(?:(?:hand|haind|hyand|hend|hyaand)\\s?(?:over|ovar|owar|ovar)(?:ed)?|handed over|handover|give (?:it )?to (?:the )?patient|given to (?:the )?patient|(?:patient ko |unko |inko )?de (?:do|diya|diye|dijiye|dena)|diya|ivvandi|ichcheyandi|ichheyandi|ichcheshanu|ichchesanu|ichesanu|ichchanu|ichanu|ichcheyi)';
 const WAKE_INTENTS = [
   { intent: 'off', roles: ['doctor', 'nurse', null], re: /^(?:(?:stop|stap) (?:listening|lisaning|lijaning)|(?:turn|switch) off hands ?free(?: mode)?|(?:hands|hainds|hyands) ?(?:free|phri)(?: mode)? (?:off|oph|aph|band karo|band|aapandi|apandi))$/ },
   { intent: 'next', roles: ['doctor'], re: /^(?:call (?:the )?)?(?:next|nekst|agla|agala|agle|aglaa)(?: (?:patient|pesent|mareez|mariz|marij|one|person|token))?(?: (?:ko )?(?:pilavandi|pilavu|piluvu|pilu|bulao|bulaiye|bulaao|bhejo|bhejiye|lao|laiye|randi|call karo))?$/ },
   { intent: 'walkin', roles: ['doctor'], re: new RegExp(`^(?:${NEW_WORD} (?:patient|consultation|consult|walk ?in)|(?:walk ?in|vok in|vak in)(?: patient| consultation)?|start (?:a )?new consultation)$`) },
   { intent: 'intake', roles: ['nurse'], re: new RegExp(`^${NEW_WORD} (?:patient(?: intake)?|intake|registration|entry)$`) },
+  // "print and hand over", "print karo aur hand over karo", "print karke de do", "print chesi ivvandi / hand over cheyandi"
+  { intent: 'printHandover', roles: ['nurse'], re: new RegExp(`^${NURSE_PRINT}(?: ${NURSE_VERB})?(?: (?:and|aur|then|phir|karke|karake|kar ke|chesi|mariyu|and then))? ${NURSE_HANDOVER}(?: ${NURSE_VERB})?$`) },
+  // "hand over", "handed over", "patient ko de diya", "ichcheshanu": the prescription was given to the patient
+  { intent: 'handover', roles: ['nurse'], re: new RegExp(`^(?:mark (?:it |as )?|it is |its )?${NURSE_HANDOVER}(?: ${NURSE_VERB})?$`) },
   { intent: 'print', roles: ['nurse'], re: /^print(?: (?:next|nekst|the next one|next one|it|prescription|the prescription|next prescription|karo|kar do|cheyyandi|cheyi))?$/ },
 ];
 
