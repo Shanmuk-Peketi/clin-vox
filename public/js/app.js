@@ -250,7 +250,7 @@ function syncWake() {
   if (state.hf.wake) return;
   const wait = state.hf.resumeAt - Date.now();
   if (wait > 0) { scheduleWake(wait); return; }
-  if (state.listener || state.command.listener || state.field?.listener) { scheduleWake(300); return; }
+  if (state.listener || state.command.listener || state.field?.listener || state.nurseVoice) { scheduleWake(300); return; }
   if (recognitionsLive() > 0) {
     // A recognition that was just stopped is still closing. (If its end never arrives, go ahead after 4 s.)
     if (!state.hf.idleWaitSince) state.hf.idleWaitSince = Date.now();
@@ -399,9 +399,11 @@ const NURSE_VOICE_HELP = 'Say “print”, “print and hand over” or “hand 
 function nurseVoiceButton() {
   return micAvailable() ? `<button class="btn btn-voice" type="button" id="btn-nurse-voice" title="${esc(NURSE_VOICE_HELP)}">🎙 Print / hand over by voice</button>` : '';
 }
-function nurseVoiceCommand(btn) {
+async function nurseVoiceCommand(btn) {
   if (state.nurseVoice) { state.nurseVoice.stop(); return; }
   stopSpeaking();
+  // Hands-free may be listening for "ClinVox": stop it first, so only one microphone is ever open.
+  if (state.hf?.wake) { stopWake(); await waitForIdle(); }
   let heard = '';
   const listener = new Listener({
     lang: state.language,
@@ -412,6 +414,7 @@ function nurseVoiceCommand(btn) {
     onEnd: () => {
       state.nurseVoice = null;
       btn?.classList.remove('is-on');
+      scheduleWake(300); // hands-free (if on) listens for "ClinVox" again
       if (!heard.trim()) { toast('Nothing heard.', 'info'); return; }
       const hit = parseWake(heard, { role: 'nurse', awake: true });
       if (hit && ['print', 'printHandover', 'handover'].includes(hit.intent)) runWakeIntent(hit.intent);
@@ -420,7 +423,7 @@ function nurseVoiceCommand(btn) {
     onError: (code) => { if (code !== 'no-speech' && code !== 'aborted') toast(speechErrorMessage(code), 'warn'); },
   });
   state.nurseVoice = listener;
-  if (!listener.start()) { state.nurseVoice = null; toast('Could not start the microphone.', 'warn'); }
+  if (!listener.start()) { state.nurseVoice = null; toast('Could not start the microphone.', 'warn'); scheduleWake(300); }
 }
 
 // Hands-free dictation said nothing ("done" straight away, or a long silence): go back where it started.
