@@ -4,3 +4,6 @@ node_modules/
 *.log
 data/
 certs/
+# Tester results carry testers' first names: keep them out of git (npm run tester:import writes these)
+eval/real-speech*.json
+eval/real-speech*.csv

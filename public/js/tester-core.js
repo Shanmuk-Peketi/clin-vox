@@ -100,6 +100,104 @@ export function scoreReading(kase, text) {
   };
 }
 
+// ---------- Part B: test cases run in the ClinVox app ----------
+/**
+ * Part B: short tests a tester runs in the ClinVox app as the doctor, then marks on the tester page. The
+ * tester guide (the "Test ClinVox: tester guide and test cases" doc) lists the same tests: change both.
+ * The `core` tests come first; the rest are for testers with time to spare.
+ */
+export const TEST_CASES = [
+  {
+    id: 'TC1', core: true, title: 'Simple prescription, saved by voice',
+    say: [{ text: 'Patient Anil, 40, fever and body pain for two days; Paracetamol 650 mg three times a day for three days.' }],
+    steps: 'Tap Walk-in (no intake). Tap the mic, say the line, then tap the mic again: the review screen opens by itself. Tap 🎙 Speak and say “save”.',
+    expect: 'The review shows Paracetamol 650 mg, three times daily, 3 days, and a green “Ready to save”. After “save” you are back on the desk, with Anil at the top of Today’s prescriptions marked “Confirmed by voice”.',
+  },
+  {
+    id: 'TC2', core: true, title: 'Missing duration, answered by voice',
+    say: [{ text: 'Patient Kiran, 27, sore throat for two days; Amoxicillin 500 three times a day, warm salt water gargles.' }],
+    steps: 'Walk-in, tap the mic, say the line, tap the mic again. On the review screen tap 🎙 Speak and say “five days”, then 🎙 Speak again and say “save”.',
+    expect: 'First a red “Amoxicillin: duration missing”, and the save button is grey. After “five days” the duration shows 5 days, the red line goes, and “save” works.',
+  },
+  {
+    id: 'TC3', core: true, title: 'Look-alike brand: Oleanz in a blood-pressure visit',
+    say: [{ text: 'Patient (your first name), 56, BP 160 by 100, hypertension. Oleanz 20 mg once daily, continue.' }],
+    steps: 'Walk-in, tap the mic, say the line with your own first name, tap the mic again. Tap 🔊 Read back and listen. Tap 🎙 Speak and say “change it to Olvance”, then 🎙 Speak and say “save”.',
+    expect: 'A warning says Oleanz is olanzapine, for mental illness, and asks “Did you mean Olvance (olmesartan)?” The read-back asks the same. After “change it to Olvance” the medicine shows Olmesartan (Olvance), for blood pressure, and “save” works.',
+  },
+  {
+    id: 'TC4', core: true, title: 'One brand name, two medicines: Linamac',
+    say: [{ text: 'Patient Gopal, 60, diabetes, sugar 220. Linamac 5 mg once daily, continue.' }],
+    steps: 'Walk-in, tap the mic, say the line, tap the mic again. Read the warning, tap I’ve checked, then ✓ Save & send to nurse.',
+    expect: 'A warning says Linamac is the brand name of two medicines: linagliptin, for blood sugar, and lenalidomide, a cancer medicine. Save stays grey until you tap I’ve checked.',
+  },
+  {
+    id: 'TC5', core: true, title: 'Pharmacist check catches a sound-alike',
+    say: [],
+    steps: 'On the desk, under Today’s prescriptions, open the one with your name (from TC3). Tap 💊 Pharmacist check, type “Oleanz 20” and tap Check. Then type “Olvance 20” and tap Check.',
+    expect: '“Oleanz 20” gives STOP: the two only sound alike. “Olvance 20” gives OK: Olmesartan 20 mg matches. You can also tap 🎙 Speak in that box and say it.',
+  },
+  {
+    id: 'TC6', core: false, title: 'Penicillin allergy',
+    say: [{ text: 'Patient Meena, 30, allergic to penicillin, sore throat for three days; Augmentin 625 mg twice daily for five days.' }],
+    steps: 'Walk-in, tap the mic, say the line, tap the mic again. Read the warning, then tap Discard twice instead of saving.',
+    expect: 'A warning says the patient is allergic to penicillin, and Amoxicillin + Clavulanic acid (Augmentin) is a penicillin. Save stays grey unless a doctor taps I’ve checked.',
+  },
+  {
+    id: 'TC7', core: false, title: 'Your language: Hindi + English or Telugu + English',
+    say: [
+      { label: 'Hindi + English', text: 'Sunita, 35 saal, do din se pet dard aur ulti; Ondansetron 4 mg BD for two days, ORS after every episode, follow up in two days.' },
+      { label: 'Telugu + English', text: 'Lakshmi garu, 58, sugar levels ekkuva ga unnayi, BP normal; Metformin 500 mg twice daily after food continue cheyyandi, review in two weeks.' },
+    ],
+    steps: 'Walk-in. Set Language to Hindi + English or Telugu + English, tap the mic, say that line, tap the mic again.',
+    expect: 'Hindi + English: Ondansetron 4 mg twice daily for 2 days, and ORS as needed. Telugu + English: Metformin 500 mg twice daily, continued; a yellow note that Metformin sounds like Metronidazole is expected.',
+  },
+  {
+    id: 'TC8', core: false, title: 'Hands-free, best on a laptop with a headset',
+    say: [],
+    steps: 'On the desk tap 🎙 Hands-free. Say “ClinVox, new patient”, then the TC1 line, then “done”. Listen to the read-back and say “save”. Tap 🎙 Hands-free again to turn it off.',
+    expect: 'No taps needed once hands-free is on: the dictation starts, stops on “done”, is read back, and “save” sends it to the nurse.',
+  },
+];
+
+/** How a tester marks a Part B test. */
+export const SCENARIO_RESULTS = { pass: 'Worked', fail: 'Didn’t work', skip: 'Didn’t try' };
+
+/** One id per tester name ("Priya S" → "priya-s"), as the importer files readings. */
+export const testerKey = (name) => String(name || 'anon').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'anon';
+
+/**
+ * Each tester's latest Part B mark per test, across every results block they sent (a tester may send
+ * after Part A and again after Part B). A note typed without a mark is kept, with result null.
+ */
+export function latestScenarios(sessions) {
+  const best = new Map();
+  for (const s of sessions) {
+    for (const [tc, m] of Object.entries(s?.scenarios || {})) {
+      if (!m || !(m.result in SCENARIO_RESULTS || m.note)) continue;
+      const key = `${testerKey(s.tester)}|${tc}`;
+      const prev = best.get(key);
+      if (prev && String(m.at || '') < String(prev.at || '')) continue;
+      best.set(key, { tester: testerKey(s.tester), mic: s.mic || '', tc, result: m.result in SCENARIO_RESULTS ? m.result : null, note: String(m.note || '').trim(), at: m.at || '' });
+    }
+  }
+  const order = new Map(TEST_CASES.map((t, i) => [t.id, i]));
+  return [...best.values()].sort((a, b) => a.tester.localeCompare(b.tester) || (order.get(a.tc) ?? 99) - (order.get(b.tc) ?? 99));
+}
+
+/**
+ * Rows as CSV text, columns in the given order. Quotes what needs quoting, and a cell that starts like a
+ * formula (= + @) gets a leading apostrophe, so a tester's note is never run as a spreadsheet formula.
+ */
+export function toCsv(rows, columns) {
+  const cell = (v) => {
+    let s = v == null ? '' : String(v);
+    if (/^[=+@]/.test(s)) s = `'${s}`;
+    return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  };
+  return `${[columns.map(cell).join(','), ...rows.map((r) => columns.map((c) => cell(r[c])).join(','))].join('\n')}\n`;
+}
+
 // ---------- sharing results ----------
 /** Results as one block of text, ready to paste into WhatsApp (the importer reads it back). */
 export function resultsToText(session) {

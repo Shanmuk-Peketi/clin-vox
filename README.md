@@ -105,10 +105,11 @@ Saving stays blocked while any of these is open. Missing details are asked first
 
 ## Real-speech testing (tester page)
 
-Open **/test.html** on the running app (for example `https://<your-app>/test.html`) in Chrome on a laptop or an Android phone. A tester enters their name, picks the languages they can read (English, Hindi + English, Telugu + English) and their microphone, then reads about 8 short prescriptions aloud. After each one the page shows what the speech engine heard and whether ClinVox produced the right prescription (or held it for the doctor, as it should). No audio is kept, only the text the speech engine returned. At the end the tester taps **Send on WhatsApp** (or Copy / Download) to send the results to the team.
+Open **/test.html** on the running app (for example `https://<your-app>/test.html`) in Chrome on a laptop or an Android phone. A tester enters their name, picks the languages they can read (English, Hindi + English, Telugu + English) and their microphone, then reads about 8 short prescriptions aloud (Part A). After each one the page shows what the speech engine heard and whether ClinVox produced the right prescription (or held it for the doctor, as it should). No audio is kept, only the text the speech engine returned. In Part B the tester runs eight short tests in the app as the doctor (`TEST_CASES` in `tester-core.js`: save by voice, a missing duration, the Oleanz/Olvance look-alike, Linamac, the pharmacist check, an allergy, Hindi/Telugu, hands-free) and marks each one Worked, Didn't work or Didn't try, with an optional note. At the end the tester taps **Send on WhatsApp** (or Copy / Download) to send both parts to the team; sending again later is fine, the latest marks win.
 
 ```bash
-npm run tester:import -- results/*.txt        # pasted WhatsApp messages or downloaded files -> eval/real-speech.json
+npm run tester:import -- results/*.txt        # pasted messages, an exported WhatsApp chat or downloaded files
+                                              # -> eval/real-speech.json + real-speech-readings.csv + real-speech-scenarios.csv
 npm run eval -- --file eval/real-speech.json  # exact prescriptions, unsafe passes and WER on real speech, per microphone
 ```
 
@@ -145,7 +146,7 @@ public/js/parser.js    on-device extraction for English / Hindi / Telugu mixed s
 public/js/clinical.js  demo formulary, safety checks, read-back and prescription text
 public/js/limits.js    dose limits, frequency rules and allergy classes used by the safety checks
 public/js/dispense.js  pharmacist check: the medicine handed over against the prescription (sound-alike brands, shared brands, strength)
-public/test.html       tester page: read scripted prescriptions aloud, see what was heard, send the results (js/tester.js, js/tester-core.js, js/tester-scripts.js)
+public/test.html       tester page: read scripted prescriptions aloud (Part A), mark tests run in the app (Part B), send the results (js/tester.js, js/tester-core.js, js/tester-scripts.js)
 public/js/known-drugs.js  real generic names outside the formulary, so they are flagged instead of mis-matched
 public/js/speech.js    Web Speech API wrappers (recognition + synthesis)
 public/js/fhir.js      FHIR R4 export
@@ -160,8 +161,8 @@ test/hands-free.test.js  wake phrases ("ClinVox, next patient") and end-of-dicta
 test/safety-*.test.js  safety checks: dictation, drugs, commands, warnings, server gate, cross-module contract
 test/brand-safety.test.js  look-alike / sound-alike brands, shared brands, generic + purpose on the prescription, "change it to …"
 test/dispense.test.js  pharmacist check
-test/tester.test.js    tester page: case picking, scoring as the eval does, results text round trip
-eval/                  npm run eval: scripted and held-out dictations, command cases, scoring harness; import-tests.mjs turns tester results into eval/real-speech.json
+test/tester.test.js    tester page: case picking, scoring as the eval does, results text round trip, Part B tests behave as described, importer CSVs
+eval/                  npm run eval: scripted and held-out dictations, command cases, scoring harness; import-tests.mjs turns tester results into eval/real-speech.json and two CSVs
 ```
 
 There's no framework, build step or npm dependency, so `docker compose up` works first time.
