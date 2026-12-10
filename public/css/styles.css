@@ -414,3 +414,19 @@ dialog::backdrop { background: rgba(15, 23, 42, 0.45); }
 }
 @media (prefers-reduced-motion: reduce) { .hf-dot.is-live { animation: none; } }
 @media (max-width: 900px) { .hf-status { order: 2; } }
+
+/* ---------- tester page (/test.html) ---------- */
+.tester { max-width: 720px; }
+.tester-card { background: #fff; border: 1px solid var(--line); border-radius: 16px; padding: 20px; box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04); }
+.tester-card h1 { margin: 0 0 8px; font-size: 1.4rem; }
+.tester-progress { margin: 0; font-weight: 700; color: var(--primary); }
+.tester-script { font-size: 1.35rem; line-height: 1.5; font-weight: 600; margin: 12px 0 16px; padding: 14px; background: var(--bg); border-radius: 12px; }
+.tester-actions { display: flex; gap: 10px; flex-wrap: wrap; margin: 12px 0; }
+.tester-heard { min-height: 1.4em; color: var(--ink-2); font-style: italic; }
+.tester-field { display: block; margin: 14px 0; border: none; padding: 0; }
+.tester-field legend { font-weight: 700; margin-bottom: 6px; }
+.tester-field label { display: flex; align-items: center; gap: 10px; margin: 8px 0; }
+.tester-field input[type="checkbox"], .tester-field input[type="radio"] { width: 20px; height: 20px; min-height: 0; margin: 0; flex: none; }
+.tester-field > label:has(input[type="text"]) { display: block; }
+.tester-field input[type="text"] { display: block; width: 100%; margin-top: 6px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; font-size: 1rem; }
+.tester-pre { white-space: pre-wrap; word-break: break-all; max-height: 200px; overflow: auto; background: var(--bg); padding: 8px; border-radius: 8px; }
