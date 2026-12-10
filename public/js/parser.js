@@ -2,7 +2,7 @@
 // Turns a spoken consultation summary in English, Hindi + English or Telugu + English
 // into a structured record that the doctor reviews before anything is saved.
 
-import { FORMULARY, emptyRecord, applyUnitAssumptions, normalizeUnit, normalizePhone } from './clinical.js';
+import { FORMULARY, emptyRecord, applyUnitAssumptions, normalizeUnit, normalizePhone, soundAlikeFor } from './clinical.js';
 import { romanizeIndic, skeleton } from './translit.js';
 import { KNOWN_DRUGS } from './known-drugs.js';
 
@@ -1144,7 +1144,33 @@ const REMOVE_PRE_RE = /(?<!\b(?:don'?t|do not|never|not|mat)\s+)\b(remove|delete
 const REMOVE_POST_RE = new RegExp(`^(?:${CMD_FILLER}\\s+)*([a-z][a-z +-]*?)\\s+(?:(?:ko|ni|nu)\\s+)?(remove|delete|stop|cancel|discontinue|hatao|hata do|hata dijiye|hatado|hata|nikalo|nikal do|nikaal do|teeseyi|teeseyandi|teeseyyandi|teesey|teesi veyandi|tiseyandi|tisey|band karo|band kar do|band kijiye|band|vaddu|aapandi|apandi|aapeyandi|apeyandi|aapeyi|aapu|apu|radd karo|radd|mat do|mat dena)\\b(?!\\s+(?:mat|nahi|nahin|na|vaddu|kaadu|cheyyaku|cheyyakandi)\\b)`);
 // "Stop X" for a medicine not on this prescription is advice ("Stop Amlodipine"), left to the dictation parser.
 const STOP_VERB_RE = /^(?:stop|band karo|band kar do|band kijiye|band|vaddu|aapandi|apandi|aapeyandi|apeyandi|aapeyi|aapu|apu)$/;
-const COMPOUND_EDIT_RE = /\b(?:add|give|start|prescribe)\b.*\b(?:and|aur|then|also|plus)\s+(?:please\s+)?(?:remove|delete|drop|stop|discontinue|cancel|omit|hatao|hata do)\b|\b(?:remove|delete|drop|stop|discontinue|cancel|omit)\b.*\b(?:and|aur|then|also|plus)\s+(?:please\s+)?(?:add|give|start|prescribe)\b/;
+// Replacing a medicine by another one: "change X to Y", "replace X with Y", "I meant Y" (Y must be a medicine name).
+const SWAP_LEAD = '(?:(?:no|sorry|nahi|nahin|kaadu|kadu)[,\\s]+)?';
+const SWAP_RE = new RegExp(`^${SWAP_LEAD}(?:change|replace|switch)\\s+(?:the\\s+)?(.+?)\\s+(?:to|with|into)\\s+(?:the\\s+)?([a-z][a-z +-]*)$`);
+const MEANT_RE = new RegExp(`^${SWAP_LEAD}(?:i\\s+)?(?:meant|mean|said)\\s+()([a-z][a-z +-]*)$`);
+const SAME_MED_RE = /^(?:it|that|this|the (?:drug|medicine|tablet))$/;
+// "no, Olvance", "kaadu, Olvance": only when it sounds like a medicine on the record (a misheard name).
+const NO_ALIKE_RE = /^(?:no|kaadu|kadu|nahi|nahin)[,\s]+(?:it'?s\s+|its\s+)?()([a-z][a-z +-]*)$/;
+
+/** A command to replace one medicine on the record by another (same dose details), or null. */
+function swapCommand(fromText, toText, record, { alikeOnly = false } = {}) {
+  const meds = record.medications || [];
+  const hits = findMedicationMentions(` ${toText} `).filter((h) => h.entry);
+  if (hits.length !== 1) return null;
+  const entry = hits[0].entry;
+  const from = String(fromText || '').trim();
+  let i = from && !SAME_MED_RE.test(from) ? matchMedicationIndex(from, record) : -1;
+  if (i < 0) {
+    // "change it to Olvance", "I meant Olvance": the medicine on the record that sounds like it, else the only one.
+    const alike = soundAlikeFor(entry.name);
+    i = alike ? meds.findIndex((x) => x.drug === alike) : -1;
+    if (i < 0 && !alikeOnly && meds.length === 1 && (!from || SAME_MED_RE.test(from))) i = 0;
+  }
+  if (i < 0 || meds[i].drug === entry.name) return null;
+  return { type: 'replaceDrug', index: i, drug: entry.name, spoken: hits[0].spoken };
+}
+
+const COMPOUND_EDIT_RE =/\b(?:add|give|start|prescribe)\b.*\b(?:and|aur|then|also|plus)\s+(?:please\s+)?(?:remove|delete|drop|stop|discontinue|cancel|omit|hatao|hata do)\b|\b(?:remove|delete|drop|stop|discontinue|cancel|omit)\b.*\b(?:and|aur|then|also|plus)\s+(?:please\s+)?(?:add|give|start|prescribe)\b/;
 const CHANGE_TO_NUMBER_RE = /\b(?:change|make|set)\s+(?:the\s+)?(?:dose\s+(?:of\s+)?)?([a-z][a-z +-]*?)\s+(?:(?:to|as|into)\s+)?(\d+(?:\.\d+)?)(?![\d.-])(?:\s*([a-z]+))?/;
 // Commands are short, so any correction word with two durations means the last one wins.
 // Patient details said on the review screen ("age 50", "umar 45 saal", "mobile 98..."): never a medicine.
@@ -1194,6 +1220,18 @@ export function parseCommand(rawText, record) {
   // Repeat the medicines from the patient's last prescription.
   if (/\b(?:same as (?:last time|before|last visit)|repeat (?:the )?(?:last |previous |old )?(?:prescription|medicines?)|continue (?:all |the )?(?:previous|old|last|same) (?:medicines?|prescription)|(?:last|same) (?:davai|davaiyan|davaiyaan|dawai|dawaiyan|mandulu|medicines?)|last time (?:vali|wali|vali davai|wali dawai))\b/.test(t)) {
     return { type: 'repeatLast' };
+  }
+  // "change Oleanz to Olvance", "replace it with Olvance", "no, I meant Olvance": the wrong medicine was heard
+  // (often a sound-alike). Swap the medicine and keep its dose, timing and duration.
+  const swap = t.match(SWAP_RE) || t.match(MEANT_RE);
+  if (swap) {
+    const r = swapCommand(swap[1] || '', swap[2], record);
+    if (r) return r;
+  }
+  const noAlike = bare.match(NO_ALIKE_RE);
+  if (noAlike) {
+    const r = swapCommand('', noAlike[2], record, { alikeOnly: true });
+    if (r) return r;
   }
   // Removing one medicine is checked before Discard, so "cancel cetirizine" never discards the visit.
   m = t.match(REMOVE_PRE_RE);

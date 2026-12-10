@@ -21,7 +21,7 @@ Then open **http://localhost:3000** in **Chrome or Edge**. Those browsers suppor
 
 - **No API key is needed.** Extraction runs on the device, and the header shows *"Extraction: Local · AI key not set"*.
 - If you don't have Docker, run `node server.js` instead (Node 18+, no `npm install` needed).
-- To run the tests: `npm test` (149 tests, using Node's built-in test runner). To score the parser and the safety gate on 111 scripted dictations and 38 voice commands: `npm run eval` (see [Safety checks](#safety-checks)).
+- To run the tests: `npm test` (175 tests, using Node's built-in test runner). To score the parser and the safety gate on 104 scripted dictations and 42 voice commands: `npm run eval` (see [Safety checks](#safety-checks)).
 
 ## Try it in 60 seconds
 
@@ -80,7 +80,7 @@ The queue and saved prescriptions live on the clinic's own ClinVox server (a Doc
 |---|---|
 | **Speak** | Live dictation with the browser's Web Speech API (`en-IN`, `hi-IN`, `te-IN`), push-to-talk with Space, or dictate into the text box with **Wispr Flow** or any other dictation tool. |
 | **Structure** | An **on-device parser** extracts the patient, complaints with their durations, findings (BP, sugar…), diagnosis, medicines (strength, unit, frequency, duration, SOS, instructions), advice and follow-up. It understands mixed speech ("do din se pet dard", "sugar levels ekkuva ga unnayi", "continue cheyyandi"), Indian prescription shorthand (OD/BD/TDS/QID/HS/SOS/AC/PC, `1-0-1`), common brand names (Dolo → Paracetamol, Pan → Pantoprazole) and self-corrections ("500, no, make it 650"). |
-| **Check** | Safety rules block saving an empty prescription (no medicines and no advice) and block saving until every medicine has a strength, unit, frequency and duration (or SOS/continue). Doses above the usual maximum, allergies, drugs not in the list and misheard drug names also block saving until the doctor confirms them (see [Safety checks](#safety-checks)). Warnings flag units that weren't spoken, **unusual strengths** (e.g. "fifteen" heard as "fifty") and **sound-alike drugs** (Metformin ↔ Metronidazole). |
+| **Check** | Safety rules block saving an empty prescription (no medicines and no advice) and block saving until every medicine has a strength, unit, frequency and duration (or SOS/continue). Doses above the usual maximum, allergies, drugs not in the list, misheard drug names, **sound-alike brands that don't fit the visit** (Oleanz for high BP) and **brands shared by two medicines** (Linamac) also block saving until the doctor confirms them (see [Safety checks](#safety-checks)). Warnings flag units that weren't spoken, **unusual strengths** (e.g. "fifteen" heard as "fifty") and other **sound-alike drugs** (Metformin ↔ Metronidazole). |
 | **Read back** | Speech synthesis reads a short summary and asks for anything missing ("Duration for Amoxicillin?"). Then it listens for a command. |
 | **Voice commands** | In English, Hindi or Telugu: "Save" / "Confirm", "Send" (nurse), "Same as last time", "BP 120 by 80", "temperature 101", "diagnosis viral fever", "advice …", "stop Amoxicillin", "give/start/add <any medicine>" (spelling mistakes from speech are matched to the drug list), "Amoxicillin for 5 days", "Change Paracetamol to 500 mg", "Add Cetirizine 10 mg at night for 5 days", "Remove Cetirizine", "Note: …", "Review in 1 week", "Read back", "Discard" (asks twice). "Don't confirm" never saves. With an AI key set, commands the on-device parser doesn't understand are sent (as text) to the AI model, which returns a checked JSON patch of the record. The AI can only edit fields: it can never confirm, save or discard. |
 | **Unsure fields** | With an AI key set, the model also lists fields it was unsure about (`missingOrUnclear`). They are highlighted in amber on the review screen until the doctor checks or edits them. |
@@ -96,9 +96,12 @@ Saving stays blocked while any of these is open. Missing details are asked first
 - **Durations and repeats:** a fixed course longer than 180 days, a duration equal to the strength ("Dolo 650 … 650 days"), and the same medicine prescribed twice with different doses all need the doctor's confirmation.
 - **Unlisted drugs:** a real drug that is not in the demo formulary is recognised from a list of about 650 generic names (mostly the Jan Aushadhi / PMBJP list, `public/js/known-drugs.js`). It is kept under its own name and flagged, never swapped for a sound-alike (Lorazepam is not turned into Clonazepam).
 - **Misheard names:** when a misheard word is matched to a formulary drug ("amoxicilin" → Amoxicillin), the app says what it heard and asks.
+- **Look-alike / sound-alike brands (LASA):** Indian brand names collide ([The Lancet Regional Health – Southeast Asia, 2024](https://thesouthfirst.com/health/look-alike-sound-alike-medicine-in-indian-market-can-cause-significant-health-threat-lancet/)): Olvance (olmesartan, blood pressure) sounds like Oleanz (olanzapine, an antipsychotic), and "Linamac" is sold as both linagliptin (diabetes) and lenalidomide (cancer). When a sound-alike drug does not fit the visit but its partner does ("Oleanz" for high BP), saving is blocked: *"You said Oleanz… This visit is about high blood pressure. Did you mean Olvance?"* The doctor says **yes** to keep it, or **"change it to Olvance"** / **"I meant Olvance"** to swap the medicine and keep its dose. A brand shared by two medicines is confirmed the same way.
+- **Generic name, brand and purpose on the prescription:** every line prints the generic name, the brand said in brackets and what it is for ("Olmesartan (Olvance), for blood pressure"), so the pharmacist and the patient can tell sound-alike brands apart.
+- **Pharmacist check:** on the prescription screen, **💊 Pharmacist check** lets the pharmacist say or type the medicine they picked ("Olvance 20"). ClinVox answers **OK** (same medicine, any brand), **check the box** (a shared brand) or **STOP** (a sound-alike brand, the wrong strength, or a medicine not prescribed), out loud and on screen (`public/js/dispense.js`).
 - **Safer dictation and commands:** "3 days, no, 5 days" keeps 5, but "for 3 days, no alcohol for 7 days" keeps 3; "maximum 4 times a day" is a limit, not the frequency; "stop Amlodipine" adds "Stop Amlodipine" advice instead of prescribing it; "2 tablets" is a count, not 2 mg. "Send him for chest x-ray" never saves, "cancel cetirizine" removes only Cetirizine, and "change Amoxicillin to 7" asks "milligrams or days?".
 - **Server-side gate:** the server runs the same check on every save (`PUT /api/visits/:id` returns 422 `unsafe_record`), so the API cannot be used to skip it. With `CLINIC_PIN` set, 10 wrong PINs within 10 minutes lock that address out for a while.
-- **Evaluation:** `npm run eval` scores the parser and the gate on `eval/cases.json` (96 dictations, 38 commands) and reports micro-F1, exact prescriptions and **unsafe passes** (Save enabled on a wrong or must-block prescription). `npm run eval -- --file eval/heldout.json` runs 15 separately written dictations; currently 13/15 are exact and the other 2 are blocked for review, with 0 unsafe passes. `--strict` exits 1 on any unsafe pass.
+- **Evaluation:** `npm run eval` scores the parser and the gate on `eval/cases.json` (104 dictations, 42 commands, including the `brand-safety` group) and reports micro-F1, exact prescriptions and **unsafe passes** (Save enabled on a wrong or must-block prescription). `npm run eval -- --file eval/heldout.json` runs 15 separately written dictations; currently 13/15 are exact and the other 2 are blocked for review, with 0 unsafe passes. `--strict` exits 1 on any unsafe pass.
 
 ## Optional: AI extraction
 
@@ -130,6 +133,7 @@ public/js/app.js       views: home → dictate → review (voice commands) → p
 public/js/parser.js    on-device extraction for English / Hindi / Telugu mixed speech, plus the voice-command parser
 public/js/clinical.js  demo formulary, safety checks, read-back and prescription text
 public/js/limits.js    dose limits, frequency rules and allergy classes used by the safety checks
+public/js/dispense.js  pharmacist check: the medicine handed over against the prescription (sound-alike brands, shared brands, strength)
 public/js/known-drugs.js  real generic names outside the formulary, so they are flagged instead of mis-matched
 public/js/speech.js    Web Speech API wrappers (recognition + synthesis)
 public/js/fhir.js      FHIR R4 export
@@ -142,6 +146,8 @@ test/server.test.js    server tests: AI proxy safety, clinic store, PIN, restart
 test/features.test.js  unsure fields, voice-edit patches, OPD summary and CSV
 test/hands-free.test.js  wake phrases ("ClinVox, next patient") and end-of-dictation phrases in English, Hindi and Telugu
 test/safety-*.test.js  safety checks: dictation, drugs, commands, warnings, server gate, cross-module contract
+test/brand-safety.test.js  look-alike / sound-alike brands, shared brands, generic + purpose on the prescription, "change it to …"
+test/dispense.test.js  pharmacist check
 eval/                  npm run eval: scripted and held-out dictations, command cases, scoring harness
 ```
 

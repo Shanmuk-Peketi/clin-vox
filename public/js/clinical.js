@@ -3,6 +3,7 @@
 // The formulary is a small prototype list of common Indian OPD medicines, not a drug database.
 
 import { maxDoseIssue, frequencyIssue, findAllergies, allergyConflict } from './limits.js';
+import { romanizeIndic } from './translit.js';
 
 export const FORMULARY = [
   { name: 'Paracetamol', aliases: ['paracetamol', 'acetaminophen', 'pcm', 'dolo', 'crocin', 'calpol'], strengths: [500, 650, 1000], unit: 'mg' },
@@ -15,7 +16,7 @@ export const FORMULARY = [
   { name: 'Metronidazole', aliases: ['metronidazole', 'metrogyl', 'flagyl'], strengths: [200, 400], unit: 'mg' },
   { name: 'Ondansetron', aliases: ['ondansetron', 'ondem', 'emeset'], strengths: [4, 8], unit: 'mg' },
   { name: 'Domperidone', aliases: ['domperidone', 'domstal'], strengths: [10], unit: 'mg' },
-  { name: 'Pantoprazole', aliases: ['pantoprazole', 'pantop', 'pan'], strengths: [20, 40], unit: 'mg' },
+  { name: 'Pantoprazole', aliases: ['pantoprazole', 'pantop', 'pan', 'medzol'], strengths: [20, 40], unit: 'mg' },
   { name: 'Omeprazole', aliases: ['omeprazole', 'omez'], strengths: [20, 40], unit: 'mg' },
   { name: 'Cetirizine', aliases: ['cetirizine', 'cetzine', 'okacet'], strengths: [10], unit: 'mg' },
   { name: 'Levocetirizine', aliases: ['levocetirizine', 'levocet'], strengths: [5], unit: 'mg' },
@@ -35,6 +36,12 @@ export const FORMULARY = [
   { name: 'Clonazepam', aliases: ['clonazepam'], strengths: [0.25, 0.5, 1, 2], unit: 'mg' },
   { name: 'Clonidine', aliases: ['clonidine'], strengths: [0.1, 0.2], unit: 'mg' },
   { name: 'Vitamin D3', aliases: ['vitamin d3', 'cholecalciferol'], strengths: [60000], unit: 'IU' },
+  // Indian brand names that collide (The Lancet Regional Health - Southeast Asia, 2024, "Look-alike, sound-alike
+  // (LASA) drugs in India"): Olvance (olmesartan, blood pressure) sounds like Oleanz (olanzapine, an antipsychotic),
+  // and "Linamac" is sold for both linagliptin (diabetes) and lenalidomide (cancer). See SOUND_ALIKE and SHARED_BRANDS.
+  { name: 'Olmesartan', aliases: ['olmesartan', 'olvance'], strengths: [10, 20, 40], unit: 'mg' },
+  { name: 'Olanzapine', aliases: ['olanzapine', 'oleanz'], strengths: [2.5, 5, 7.5, 10, 15, 20], unit: 'mg' },
+  { name: 'Linagliptin', aliases: ['linagliptin', 'linamac'], strengths: [5], unit: 'mg' },
   // Fixed-dose combinations: the brand names one product with two drugs, so it must never be saved as
   // just one of them ("Pan D" is not Pantoprazole). The strength is the first drug's, as doctors say it ("Pan D 40").
   { name: 'Pantoprazole + Domperidone', aliases: ['pan d', 'pan-d', 'pantop d', 'pantop-d', 'pantoprazole domperidone', 'pantoprazole with domperidone', 'pantoprazole plus domperidone'], strengths: [40], unit: 'mg' },
@@ -54,7 +61,118 @@ export const SOUND_ALIKE = [
   ['Tramadol', 'Trazodone'],
   ['Prednisolone', 'Prednisone'],
   ['Glimepiride', 'Glipizide'],
+  ['Olmesartan', 'Olanzapine'], // Olvance vs Oleanz
 ];
+
+// ---------- brand safety (look-alike / sound-alike names) ----------
+// What each formulary medicine is for, in plain words. Printed on the prescription next to the medicine
+// ("for blood pressure") so the pharmacist and the patient can tell sound-alike brands apart, as the
+// Lancet LASA authors recommend (generic name plus indication on every prescription).
+export const USES = {
+  Paracetamol: 'fever or pain', Azithromycin: 'infection', Amoxicillin: 'infection',
+  'Amoxicillin + Clavulanic acid': 'infection', Cefixime: 'infection', Ciprofloxacin: 'infection', Doxycycline: 'infection',
+  Metronidazole: 'infection or loose motions', Ondansetron: 'vomiting', Domperidone: 'vomiting or bloating',
+  Pantoprazole: 'acidity', Omeprazole: 'acidity', Cetirizine: 'allergy or cold', Levocetirizine: 'allergy or cold',
+  Montelukast: 'allergy or asthma', Salbutamol: 'breathing (asthma)', Ibuprofen: 'pain or fever', Diclofenac: 'pain',
+  Tramadol: 'pain', Prednisolone: 'swelling or allergy (steroid)', Metformin: 'blood sugar', Glimepiride: 'blood sugar',
+  Amlodipine: 'blood pressure', Telmisartan: 'blood pressure', Atorvastatin: 'cholesterol', Hydroxyzine: 'itching or anxiety',
+  Hydralazine: 'blood pressure', Clonazepam: 'anxiety or fits', Clonidine: 'blood pressure', 'Vitamin D3': 'vitamin D',
+  Olmesartan: 'blood pressure', Olanzapine: 'mental illness (antipsychotic)', Linagliptin: 'blood sugar',
+  'Pantoprazole + Domperidone': 'acidity', 'Pantoprazole + Domperidone SR': 'acidity',
+  'Montelukast + Levocetirizine': 'allergy or cold', 'Ibuprofen + Paracetamol': 'pain or fever',
+  'Telmisartan + Hydrochlorothiazide': 'blood pressure', 'Telmisartan + Amlodipine': 'blood pressure',
+  ORS: 'loose motions or dehydration',
+};
+
+/** What a medicine is for ("blood pressure"), or '' when it is not in the list. */
+export function useOf(drugName) {
+  const entry = findFormularyEntry(drugName);
+  return entry ? USES[entry.name] || '' : '';
+}
+
+// One brand name, different medicines from different companies (Lancet LASA examples). Saying the brand is
+// ambiguous: the doctor confirms which medicine is meant, and the prescription prints the generic name.
+export const SHARED_BRANDS = {
+  linamac: { also: 'lenalidomide, a cancer medicine', alsoDrug: 'lenalidomide' },
+  medzol: { also: 'midazolam, a sedative', alsoDrug: 'midazolam' },
+};
+
+// The sound-alike brand of a brand, for the question "Did you mean Olvance?".
+const LASA_BRANDS = { olvance: 'Oleanz', oleanz: 'Olvance' };
+
+// Brand names (not abbreviations like "pcm" or synonyms like "acetaminophen") shown on the prescription in
+// brackets after the generic name, so the pharmacist can match the box the patient knows.
+const BRAND_NAMES = new Set([
+  'dolo', 'crocin', 'calpol', 'azee', 'azithral', 'augmentin', 'zifi', 'taxim-o', 'ciplox', 'metrogyl', 'flagyl',
+  'ondem', 'emeset', 'domstal', 'pan', 'pantop', 'omez', 'cetzine', 'okacet', 'levocet', 'montair', 'montek',
+  'asthalin', 'brufen', 'voveran', 'wysolone', 'glycomet', 'amaryl', 'amlong', 'amlopres', 'telma', 'atorva',
+  'atarax', 'electral', 'combiflam', 'pan d', 'pan-d', 'pantop d', 'pantop-d', 'pan dsr', 'pan-dsr', 'pan d sr',
+  'pantop dsr', 'pantop-dsr', 'montair lc', 'montair-lc', 'montek lc', 'montek-lc', 'levocet m', 'levocet-m',
+  'telma h', 'telma-h', 'telma am', 'telma-am', 'olvance', 'oleanz', 'linamac', 'medzol',
+]);
+
+/** The brand the doctor said for this medicine ("Dolo" for Paracetamol), or '' if a generic name was said. */
+export function brandOf(m) {
+  const said = str(m?.spoken).toLowerCase().trim();
+  const entry = findFormularyEntry(m?.drug);
+  if (!said || !entry || !BRAND_NAMES.has(said) || !entry.aliases.includes(said)) return '';
+  return said.replace(/(^|[\s-])([a-z])/g, (x, p, c) => p + c.toUpperCase()).replace(/\b(Lc|Am|Dsr|Sr)\b/g, (x) => x.toUpperCase());
+}
+
+// What the visit is about, read from the complaints, findings, diagnosis, notes and the dictation itself.
+// A drug whose sound-alike fits the visit better than the drug itself is the classic LASA error
+// ("Oleanz" heard for "Olvance" in a patient with high blood pressure): the doctor must confirm it.
+const USE_CONTEXT = {
+  bp: [
+    /\b(?:hypertension|hypertensive|htn|raktapotu|raktchap)\b/,
+    /\b(?:high|raised|elevated|uncontrolled)\s+(?:bp|blood pressure)\b/,
+    /\b(?:bp|blood pressure|pressure)\s+(?:is\s+)?(?:high|ekkuva|ekkuvaga|ekkuva\s+ga|zyada|jyada|raised|elevated|uncontrolled|perigindi)\b/,
+    (t) => [...t.matchAll(/\b(?:bp|blood pressure)\s*(?:is\s*)?(\d{2,3})\s*(?:\/|by|over)\s*\d{2,3}/g)].some((x) => Number(x[1]) >= 140),
+  ],
+  sugar: [/\b(?:diabetes|diabetic|dm|t2dm|glucose|hba1c|madhumeham|madhumeh)\b/, /\bsugars?\b(?!\s+(?:is\s+|levels?\s+)?(?:normal|ok|fine|controlled))/],
+  psych: [/\b(?:schizophrenia|psychosis|psychotic|bipolar|mania|manic|hallucinations?|delusions?)\b/],
+  infection: [/\b(?:infections?|diarrhoea|diarrhea|loose\s+(?:motions?|stools?)|dysentery|amoebic|amoebiasis|giardia|discharge|dast|virechanalu|virechanam)\b/],
+  itch: [/\b(?:itching|itch|itchy|urticaria|pruritus|khujli|durada)\b/],
+  anxiety: [/\b(?:anxiety|anxious|panic|seizures?|fits|epilepsy|convulsions?)\b/],
+  pain: [/\b(?:pain|aches?|dard|noppi|noppulu)\b/],
+  mood: [/\b(?:depression|depressed|insomnia|sleeplessness)\b/],
+};
+const USE_ABOUT = {
+  bp: 'high blood pressure', sugar: 'diabetes', psych: 'a psychiatric illness', infection: 'an infection or loose motions',
+  itch: 'itching', anxiety: 'anxiety or fits', pain: 'pain', mood: 'depression or sleep',
+};
+// Which of those a sound-alike drug is used for (both members of every SOUND_ALIKE pair with different uses).
+const DRUG_USES = {
+  Olmesartan: ['bp'], Hydralazine: ['bp'], Clonidine: ['bp'], Olanzapine: ['psych'],
+  Metformin: ['sugar'], Glimepiride: ['sugar'], Glipizide: ['sugar'], Metronidazole: ['infection'],
+  Hydroxyzine: ['itch', 'anxiety'], Clonazepam: ['anxiety'], Tramadol: ['pain'], Trazodone: ['mood'],
+};
+
+/** The uses ('bp', 'sugar'…) the visit mentions. */
+export function visitUses(record) {
+  const text = romanizeIndic([
+    record?.notes, record?.diagnosis, record?.transcript, ...arr(record?.findings), ...arr(record?.advice),
+    ...arr(record?.complaints).map((c) => (typeof c === 'string' ? c : c?.symptom)),
+  ].filter((x) => typeof x === 'string' && x).join(' . ')).toLowerCase();
+  const found = new Set();
+  for (const [use, tests] of Object.entries(USE_CONTEXT)) {
+    if (tests.some((t) => (typeof t === 'function' ? t(text) : t.test(text)))) found.add(use);
+  }
+  return found;
+}
+
+/**
+ * The classic sound-alike error: the visit does not fit the medicine as said, but fits its sound-alike
+ * ("Oleanz", an antipsychotic, for high blood pressure, where "Olvance" fits). Returns what the visit is
+ * about ("high blood pressure"), or null when the medicine fits, or nothing points either way.
+ */
+export function soundAlikeMismatch(drugName, alikeName, uses) {
+  const mine = DRUG_USES[drugName];
+  const theirs = DRUG_USES[alikeName];
+  if (!mine || !theirs || mine.some((u) => uses.has(u))) return null;
+  const hit = theirs.find((u) => uses.has(u) && !mine.includes(u));
+  return hit ? USE_ABOUT[hit] : null;
+}
 
 export const FREQUENCIES = [
   'once daily', 'twice daily', 'three times daily', 'four times daily',
@@ -364,6 +482,7 @@ export function validateRecord(record) {
     record.notes, record.diagnosis, record.transcript,
     ...arr(record.findings), ...arr(record.advice), ...arr(record.complaints).map((c) => (typeof c === 'string' ? c : c?.symptom)),
   ].filter((x) => typeof x === 'string' && x));
+  const uses = visitUses(record); // what the visit is about ('bp', 'sugar'…), for sound-alike drugs
   const p = record.patient || {};
   if (!str(p.name)) blocking.push({ field: 'patient.name', message: 'Patient name is missing', ask: 'What is the patient name?' });
   if (p.age == null || p.age === '') warnings.push({ field: 'patient.age', message: 'Age not given' });
@@ -402,7 +521,9 @@ export function validateRecord(record) {
       }
     }
     const alike = soundAlikeFor(entry ? entry.name : m.drug);
-    if (alike) warnings.push({ field: `med.${i}.drug`, medIndex: i, message: `${name} sounds like ${alike}: check the drug name` });
+    // A sound-alike that fits the visit better than the drug as said must be confirmed (below); otherwise a reminder.
+    const about = alike ? soundAlikeMismatch(entry ? entry.name : str(m.drug), alike, uses) : null;
+    if (alike && !about) warnings.push({ field: `med.${i}.drug`, medIndex: i, message: `${name} sounds like ${alike}: check the drug name` });
 
     if (!str(m.drug)) return;
     const drugField = `med.${i}.drug`;
@@ -415,6 +536,31 @@ export function validateRecord(record) {
       if (h && h !== entry.name.toLowerCase() && h !== str(m.drug).toLowerCase() && !entry.aliases.includes(h)) {
         confirm({ field: drugField, medIndex: i, key: ackKey('snapped', i, m.drug), message: `Heard '${heard}', matched ${name}`, ask: `I heard ${heard} and matched it to ${name}. Is that correct?` });
       }
+    }
+    // Look-alike / sound-alike error: the drug does not fit the visit but its sound-alike does
+    // ("Oleanz", an antipsychotic, said for high blood pressure, where "Olvance" fits).
+    if (about) {
+      const brand = brandOf(m);
+      const use = useOf(m.drug);
+      const other = LASA_BRANDS[str(m.spoken).toLowerCase()];
+      const otherName = other ? `${other} (${alike.toLowerCase()})` : alike;
+      const said = brand ? `${brand} (${name})` : name;
+      confirm({
+        field: drugField, medIndex: i, key: ackKey('lasa', i, m.drug),
+        message: `Sound-alike: ${said} is for ${use || 'another use'}, but this visit is about ${about}. Did you mean ${otherName}?`,
+        ask: `You said ${brand || name}. That is ${name}${use ? `, for ${use.replace(/\s*\(([^)]*)\)/, ', $1')}` : ''}. This visit is about ${about}. Did you mean ${other || alike}? Say yes to keep ${brand || name}, or say: change it to ${other || alike}.`,
+      });
+    }
+    // One brand name sold for two different medicines ("Linamac"): the doctor confirms which one is meant.
+    const shared = entry ? SHARED_BRANDS[str(m.spoken).toLowerCase()] : null;
+    if (shared) {
+      const brand = brandOf(m) || str(m.spoken);
+      const use = useOf(m.drug);
+      confirm({
+        field: drugField, medIndex: i, key: ackKey('brand', i, m.drug),
+        message: `${brand} is the brand name of two medicines: ${name}${use ? ` (for ${use})` : ''} and ${shared.also}. Check it is ${name}`,
+        ask: `${brand} is the brand name of two different medicines: ${name}${use ? `, for ${use}` : ''}, and ${shared.also}. Is ${name} correct?`,
+      });
     }
     const clash = allergies.length ? allergyConflict([m.drug, ...(entry ? [entry.name, ...entry.aliases] : [])], allergies) : null;
     if (clash) {
@@ -557,7 +703,10 @@ export function buildRxText(record, settings = {}) {
   if (record.diagnosis) lines.push(`Diagnosis: ${record.diagnosis}`);
   lines.push('Rx:');
   (record.medications || []).forEach((m, i) => {
-    lines.push(`${i + 1}. ${m.drug} ${formatDose(m) === '—' ? '' : formatDose(m)}: ${formatFrequency(m)}, ${formatDuration(m)}${m.instructions ? `, ${m.instructions}` : ''}`.replace(/\s+/g, ' '));
+    // Generic name, the brand said in brackets, and what it is for: the pharmacist can tell sound-alike brands apart.
+    const brand = brandOf(m);
+    const use = useOf(m.drug);
+    lines.push(`${i + 1}. ${m.drug}${brand ? ` (${brand})` : ''} ${formatDose(m) === '—' ? '' : formatDose(m)}: ${formatFrequency(m)}, ${formatDuration(m)}${m.instructions ? `, ${m.instructions}` : ''}${use ? ` [for ${use}]` : ''}`.replace(/\s+/g, ' '));
   });
   if (record.advice?.length) lines.push(`Advice: ${record.advice.join('; ')}`);
   if (record.followUpDays) lines.push(`Follow-up: ${formatDate(addDays(when, record.followUpDays))} (in ${formatDays(record.followUpDays)})`);

@@ -117,13 +117,20 @@ export function skeleton(w) {
     .replace(/[aeiouy]/g, '')
     .replace(/(.)\1+/g, '$1');
 }
-const DRUG_BY_SKELETON = new Map();
-for (const entry of FORMULARY) {
-  for (const alias of [entry.name.toLowerCase(), ...entry.aliases]) {
-    if (!/^[a-z]+$/.test(alias)) continue;
-    const s = skeleton(alias);
-    if (s.length >= 4 && !DRUG_BY_SKELETON.has(s)) DRUG_BY_SKELETON.set(s, alias);
+// Built on first use, not at load time: clinical.js imports this module (to read native-script visits), so
+// FORMULARY is not yet initialised while this module loads.
+let drugBySkeleton = null;
+function drugSkeletons() {
+  if (drugBySkeleton) return drugBySkeleton;
+  drugBySkeleton = new Map();
+  for (const entry of FORMULARY) {
+    for (const alias of [entry.name.toLowerCase(), ...entry.aliases]) {
+      if (!/^[a-z]+$/.test(alias)) continue;
+      const s = skeleton(alias);
+      if (s.length >= 4 && !drugBySkeleton.has(s)) drugBySkeleton.set(s, alias);
+    }
   }
+  return drugBySkeleton;
 }
 
 // ---------- English medical words spoken in script ----------
@@ -216,7 +223,7 @@ function romanizeWordRaw(word) {
   const latin = romanizeLetters(word);
   const vocab = VOCAB_BY_KEY.get(loose(latin));
   if (vocab) return vocab;
-  const drug = latin.length >= 5 ? DRUG_BY_SKELETON.get(skeleton(latin)) : undefined;
+  const drug = latin.length >= 5 ? drugSkeletons().get(skeleton(latin)) : undefined;
   if (drug) return drug;
   const medical = latin.length >= 5 ? medicalWord(latin) : undefined;
   return medical || latin;
