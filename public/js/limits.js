@@ -255,3 +255,119 @@ export function allergyConflict(names, allergies) {
   }
   return cross;
 }
+
+// ---------- children: weight-based (mg/kg) and age-based limits ----------
+// For a child the adult maximum is far too high. Usual paediatric oral limits (IAP drug formulary,
+// BNF for Children, NFI): mg per kg per dose and per day, a few fixed doses by age band, and drugs
+// that are not given below an age. As with adult limits, the doctor can confirm and keep the dose.
+export const CHILD_LIMITS = {
+  Paracetamol: { perDose: 15, perDay: 60 }, // 10-15 mg/kg every 4-6 h, max 60 mg/kg/day (outpatient)
+  Ibuprofen: { perDose: 10, perDay: 30, minAge: 0.25, minAgeWhy: 'is not given to babies under 3 months' },
+  Amoxicillin: { perDay: 90 }, // 25-45 mg/kg/day, high dose up to 90 mg/kg/day
+  'Amoxicillin + Clavulanic acid': { perDay: 90 },
+  Azithromycin: { perDay: 10 }, // 10 mg/kg once daily
+  Cefixime: { perDay: 8 }, // 8 mg/kg/day in 1-2 doses
+  Metronidazole: { perDay: 40 }, // 30 mg/kg/day; amoebiasis up to 35-50 (40 is a middle line)
+  Ondansetron: { perDose: 0.2 }, // weight bands of about 0.15 mg/kg per dose (2 mg for 8-15 kg)
+  Domperidone: { perDose: 0.25, perDay: 0.75 }, // EMA/CDSCO 2014
+  Prednisolone: { perDay: 2 }, // 1-2 mg/kg/day, max 60 mg
+  Diclofenac: { perDay: 3 }, // 1 mg/kg up to three times a day
+  Cetirizine: { byAge: [[2, 2.5], [6, 5]] }, // 6-23 months 2.5 mg/day; 2-5 years 5 mg/day; 6+ 10 mg
+  Levocetirizine: { byAge: [[6, 1.25], [12, 2.5]] }, // 6 months-5 years 1.25 mg/day; 6-11 years 2.5 mg/day
+  Montelukast: { byAge: [[6, 4], [15, 5]] }, // 6 months-5 years 4 mg; 6-14 years 5 mg; 15+ 10 mg
+  Ciprofloxacin: { minAge: 18, minAgeWhy: 'is a fluoroquinolone, not usually given to children' },
+  Doxycycline: { minAge: 8, minAgeWhy: 'stains the teeth of children under 8' },
+  Tramadol: { minAge: 12, minAgeWhy: 'can stop the breathing of children under 12' },
+  Metformin: { minAge: 10, minAgeWhy: 'is not used in children under 10' },
+};
+
+// Children up to this age (years) and this weight get mg/kg checks; heavier children get adult doses.
+const CHILD_AGE = 12;
+const ADULT_WEIGHT = 40;
+
+/**
+ * Weight from the vitals ("Weight 12 kg"), or null.
+ */
+export function weightFromFindings(findings) {
+  for (const f of Array.isArray(findings) ? findings : []) {
+    const m = String(f || '').match(/\b(?:weight|wt|wgt)\b\D{0,6}?(\d{1,3}(?:\.\d{1,2})?)\s*(?:kg|kgs|kilos?|kilograms?)?\b/i);
+    if (m && Number(m[1]) > 0 && Number(m[1]) < 250) return Number(m[1]);
+  }
+  return null;
+}
+
+/**
+ * Usual weight for age (APLS): under 1 year (months/2)+4, 1-5 years 2*age+8, 6-12 years 3*age+7.
+ */
+export function estimatedWeight(ageYears) {
+  const a = Number(ageYears);
+  if (!(a >= 0) || a > CHILD_AGE) return null;
+  if (a < 1) return Math.round((a * 12) / 2 + 4);
+  if (a < 6) return Math.round(2 * a + 8);
+  return Math.round(3 * a + 7);
+}
+
+/** The child the dose checks are for: {age, weight, estimated}, or null for an adult or unknown age. */
+export function childContext(patient = {}, findings = []) {
+  const age = patient?.age == null || patient.age === '' ? null : Number(patient.age);
+  if (age == null || !Number.isFinite(age) || age < 0 || age >= 18) return null;
+  const weighed = weightFromFindings(findings);
+  const weight = weighed ?? estimatedWeight(age);
+  return { age, weight, estimated: weighed == null && weight != null };
+}
+
+const sayAge = (a) => {
+  const t = a < 2 && !Number.isInteger(a) ? `${Math.round(a * 12)} month old` : `${fmt(a)} year old`;
+  return `${/^(?:8|11|18)\b/.test(t) ? 'an' : 'a'} ${t}`;
+};
+const shortAge = (a) => (a < 2 && !Number.isInteger(a) ? `${Math.round(a * 12)} months` : `${fmt(a)} yrs`);
+// A per-dose figure a doctor would write: whole mg above 10, one decimal below.
+const niceDose = (n) => (n >= 10 ? Math.floor(n) : Math.floor(n * 10) / 10);
+
+/**
+ * {message, ask, suggest} when a child's dose is above the usual child limit, or the drug is not
+ * given at this age; null otherwise. `suggest` (when there is one) is the largest usual strength
+ * per tablet/dose, so the doctor can accept it in one tap or by saying "use suggested dose".
+ */
+export function childDoseIssue(m, name, child) {
+  const rule = Object.prototype.hasOwnProperty.call(CHILD_LIMITS, name) ? CHILD_LIMITS[name] : null;
+  if (!rule || !child) return null;
+  const { age, weight, estimated } = child;
+  if (rule.minAge != null && age < rule.minAge) {
+    return {
+      message: `Child ${shortAge(age)}: ${name} ${rule.minAgeWhy}`,
+      ask: `The patient is ${sayAge(age)} child, and ${name} ${rule.minAgeWhy}. Say yes to keep it, or remove it.`,
+    };
+  }
+  if (m?.strength == null || m.strength === '') return null;
+  const per = toLimitUnit(Number(m.strength), m.unit, 'mg');
+  if (per == null || !(per > 0)) return null;
+  const tablets = tabletsPerDose(m.instructions);
+  const dose = per * tablets;
+  const n = dosesPerDay(m);
+  const kg = estimated ? `about ${fmt(weight)} kg (estimated for age, not weighed)` : `${fmt(weight)} kg`;
+  const sayKg = estimated ? `about ${fmt(weight)} kilos for age` : `${fmt(weight)} kilos`;
+  let maxDose = null;
+  let why = '';
+  if (rule.byAge) {
+    const band = rule.byAge.find(([below]) => age < below);
+    if (band && n != null && dose * n > band[1] + 1e-9) {
+      maxDose = band[1] / n;
+      why = `${fmt(band[1])} mg a day at ${shortAge(age)}`;
+    }
+  } else if (weight && age < CHILD_AGE && weight < ADULT_WEIGHT) {
+    const caps = [];
+    if (rule.perDose) caps.push({ max: rule.perDose * weight, why: `${fmt(rule.perDose)} mg/kg per dose` });
+    if (rule.perDay && n != null) caps.push({ max: (rule.perDay * weight) / n, why: `${fmt(rule.perDay)} mg/kg a day` });
+    const over = caps.filter((c) => dose > c.max * 1.1 + 1e-9).sort((a, b) => a.max - b.max)[0];
+    if (over) { maxDose = over.max; why = `${over.why} for ${kg}`; }
+  }
+  if (maxDose == null) return null;
+  const suggest = niceDose(maxDose / tablets);
+  const perKg = weight ? ` (${fmt(Math.round((dose / weight) * 10) / 10)} mg/kg)` : '';
+  return {
+    message: `Child ${shortAge(age)}: ${name} ${fmt(dose)} mg per dose${rule.byAge ? '' : perKg} is above the usual child dose: max ${fmt(niceDose(maxDose))} mg per dose (${why})`,
+    ask: `The patient is ${sayAge(age)} child${rule.byAge ? '' : ` of ${sayKg}`}. ${name} ${fmt(dose)} milligrams is above the usual child dose of ${fmt(niceDose(maxDose))} milligrams. Say use suggested dose, or yes to keep it.`,
+    suggest: suggest > 0 ? { strength: suggest, unit: 'mg' } : null,
+  };
+}

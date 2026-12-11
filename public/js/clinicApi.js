@@ -60,6 +60,7 @@ const local = {
     }
     if (patch.visitId) a.visitId = patch.visitId;
     if (patch.printed) a.printedAt = Date.now();
+    if (patch.recall && a.status === 'with-doctor') a.recalledAt = Date.now();
     writeLocal(LOCAL_APPTS, all);
     return a;
   },

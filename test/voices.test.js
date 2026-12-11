@@ -87,3 +87,73 @@ test('An allergy the nurse heard reaches the doctor\'s Save gate', () => {
 test('Age in months said with "hai" or between commas', () => {
   for (const s of ['patient ka naam Ravi hai 6 mahine', 'patient Ravi, 6 months, male']) assert.equal(P(s).patient.age, 0.5, s);
 });
+
+// ---------- tester findings: wake word, wrong desk, "add medicine" ----------
+import { parseWake as pw, wakeHint, parseCommand as pc } from '../public/js/parser.js';
+
+test('wake word: the ways Chrome mishears "ClinVox" still wake it', () => {
+  for (const w of ['hey Clinton box next patient', 'Hey kleenex, next patient.', 'hey clint fox next patient', 'hey clean fox next patient',
+    'hey clean books next patient', 'hey Glenn vox next patient', 'hey clinvox next patient', 'clean box next patient']) {
+    assert.deepEqual(pw(w, { role: 'doctor' }), { intent: 'next' }, w);
+  }
+  assert.deepEqual(pw('hey kleenex', { role: 'nurse' }), { intent: 'wake' });
+  assert.deepEqual(pw('Clinton box new patient', { role: 'nurse' }), { intent: 'intake' });
+  // still only at the start, and still only commands
+  assert.equal(pw('clean the box next patient', { role: 'doctor' }), null);
+  assert.equal(pw('kleenex box please', { role: 'doctor' }), null);
+});
+
+test('wake word + a command of the other desk gets a spoken hint; room talk gets none', () => {
+  assert.match(wakeHint('ClinVox, next patient', { role: 'nurse' }), /new patient/);
+  assert.match(wakeHint('next patient', { role: 'nurse', awake: true }), /new patient/);
+  assert.match(wakeHint('ClinVox print', { role: 'doctor' }), /next patient/);
+  for (const t of ['ClinVox next patient is waiting outside', 'ClinVox what is the time', 'next patient', 'ClinVox']) {
+    assert.equal(wakeHint(t, { role: 'nurse' }), null, t);
+  }
+  assert.equal(wakeHint('ClinVox next patient', {}), null); // no role yet
+});
+
+test('"add medicine" without a name asks which one, and never adds a drug called "Add"', () => {
+  const rec = { patient: { name: 'Anil' }, complaints: [], findings: [], diagnosis: '', medications: [{ drug: 'Paracetamol', strength: 650, unit: 'mg', frequency: 'three times daily', durationDays: 3 }], advice: [], acknowledged: [] };
+  for (const c of ['add', 'add medicine', 'add a medicine', 'add one more medicine', 'add tablet', 'one more medicine', 'dawai add karo', 'add another']) {
+    const r = pc(c, rec);
+    assert.equal(r.type, 'unknown', c);
+    assert.match(r.ask, /Which medicine/, c);
+  }
+  const more = pc('add one more cetirizine 10 mg at night for 5 days', rec);
+  assert.deepEqual(more.meds.map((m) => [m.drug, m.strength, m.frequency, m.durationDays]), [['Cetirizine', 10, 'at bedtime', 5]]);
+  // after "Which medicine?", the name alone is added
+  const named = pc('cetirizine 10 mg once daily for 5 days', rec);
+  assert.equal(named.type, 'addMeds');
+  assert.equal(named.meds[0].drug, 'Cetirizine');
+});
+
+test('"Pan D 1 daily": the 1 is how many, not 1 mg; a real strength stays', () => {
+  const rec = { patient: {}, complaints: [], findings: [], diagnosis: '', medications: [], advice: [], acknowledged: [] };
+  const pand = pc('add Pan D 1 daily for 5 days', rec).meds[0];
+  assert.equal(pand.drug, 'Pantoprazole + Domperidone');
+  assert.equal(pand.strength, null);
+  assert.equal(pand.frequency, 'once daily');
+  const glim = pc('add glimepiride 1 daily continue', rec).meds[0];
+  assert.equal(glim.strength, 1); // 1 mg is a real Glimepiride strength
+});
+
+test('Telugu / Hindi "add cheyyandi / add karo" in the middle adds only the medicine', () => {
+  const rec = { patient: {}, complaints: [], findings: [], diagnosis: '', medications: [], advice: [], acknowledged: [] };
+  const r = pc('cetirizine add cheyyandi 10 mg at night 5 days', rec);
+  assert.deepEqual(r.meds.map((m) => [m.drug, m.strength, m.frequency, m.durationDays]), [['Cetirizine', 10, 'at bedtime', 5]]);
+  const h = pc('cetirizine add karo 10 mg raat ko 5 din', rec);
+  assert.deepEqual(h.meds.map((m) => m.drug), ['Cetirizine']);
+});
+
+test('nurse "send to doctor" in Telugu and Hindi, as Chrome writes it, sends; negatives do not', () => {
+  const rec = { kind: 'intake', patient: { name: 'Anil', age: 40 }, complaints: [{ symptom: 'Fever', durationDays: 2 }], findings: [], diagnosis: '', medications: [], advice: [], acknowledged: [] };
+  for (const c of ['doctor daggaraku pampandi', 'doctor garu daggaraku pampandi', 'doctor daggarki pampandi', 'avunu pampandi', 'send to doctor garu',
+    'డాక్టర్ దగ్గరకు పంపండి', 'డాక్టర్ గారి దగ్గరకు పంపండి', 'డాక్టర్ కి పంపండి', 'పంపండి',
+    'डॉक्टर के पास भेज दो', 'डॉक्टर को भेजो', 'भेज दो', 'doctor ke paas bhejo', 'nurse daggaraku pampandi']) {
+    assert.equal(parseCommand(c, rec).type, 'confirm', c);
+  }
+  for (const c of ['doctor daggaraku pampakandi', 'doctor ko mat bhejo', 'send him to the doctor for x-ray', 'doctor daggaraku vellandi']) {
+    assert.notEqual(parseCommand(c, rec).type, 'confirm', c);
+  }
+});

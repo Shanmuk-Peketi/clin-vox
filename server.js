@@ -344,6 +344,7 @@ async function handleClinicApi(req, res, url) {
     }
     if (b.visitId != null) appt.visitId = String(b.visitId).slice(0, 80);
     if (b.printed) appt.printedAt = Date.now();
+    if (b.recall && appt.status === 'with-doctor') appt.recalledAt = Date.now(); // "Call again": the waiting room hears it once more
     await saveDb();
     send(res, 200, appt);
     return true;

@@ -1,5 +1,5 @@
 // ClinVox: app shell. Views: home → capture (speak) → review (check, voice commands) → prescription.
-import { parseTranscript, parseCommand, mergeRecords, normalizeText, findMedicationMentions, parseMedAttributes, parseWake, stripEndPhrase } from './parser.js';
+import { parseTranscript, parseCommand, mergeRecords, normalizeText, findMedicationMentions, parseMedAttributes, parseWake, wakeHint, stripEndPhrase } from './parser.js';
 import {
   validateRecord, buildReadBack, buildRxText, sanitizeRecord, applyUnitAssumptions, applyRecordPatch, shiftFieldPaths,
   FREQUENCIES, UNITS, formatDose, formatFrequency, formatDuration, formatDays, formatDate, addDays,
@@ -8,8 +8,11 @@ import {
 } from './clinical.js';
 import {
   Listener, speak as speakNow, stopSpeaking, isSpeaking, recognitionsLive, recognitionSupported, synthesisSupported,
-  speechErrorMessage, onDeviceStatus, installOnDevice, voiceStatus,
+  speechErrorMessage, onDeviceStatus, installOnDevice, voiceStatus, speakSequence, chime,
 } from './speech.js';
+import { queueEvents, announcementQueue, LANG_NAMES, shortLang } from './announce.js';
+import { patientInstructions, listenUrl, PATIENT_LANGS as CARD_LANGS } from './patient-voice.js';
+import { qrSvg } from './qr.js';
 import { toFhirBundle } from './fhir.js';
 import { loadSettings, saveSettings, loadDraft, saveDraft } from './store.js';
 import {
@@ -322,8 +325,15 @@ function waitForIdle(ms = 1500) {
 }
 
 function onWakeHeard(text) {
-  const hit = parseWake(text, { role: state.role, awake: Date.now() < state.hf.awakeUntil });
-  if (!hit) return; // not said to ClinVox: ignored silently
+  const awake = Date.now() < state.hf.awakeUntil;
+  const hit = parseWake(text, { role: state.role, awake });
+  if (!hit) {
+    // A command for the other desk ("ClinVox, next patient" on the nurse desk): say what works here.
+    // Anything else is not said to ClinVox and is ignored silently.
+    const hint = wakeHint(text, { role: state.role, awake });
+    if (hint) { state.hf.lastActivity = Date.now(); state.hf.awakeUntil = 0; toast(hint, 'warn'); speak(hint); }
+    return;
+  }
   state.hf.lastActivity = Date.now();
   state.hf.awakeUntil = 0;
   if (hit.intent === 'wake') {
@@ -333,10 +343,10 @@ function onWakeHeard(text) {
     speak('Yes?');
     return;
   }
-  runWakeIntent(hit.intent);
+  runWakeIntent(hit.intent, hit);
 }
 
-async function runWakeIntent(intent) {
+async function runWakeIntent(intent, hit = null) {
   renderHandsFree();
   if (intent === 'off') {
     setHandsFree(false);
@@ -347,7 +357,7 @@ async function runWakeIntent(intent) {
   if (intent === 'print') { printNextReady(); return; }
   if (intent === 'printHandover') { printNextReady({ handover: true }); return; }
   if (intent === 'handover') { handOverByVoice(); return; }
-  if (intent === 'explain' || intent === 'dispense') { voiceOnPrescription(intent); return; }
+  if (intent === 'explain' || intent === 'dispense') { voiceOnPrescription(intent, hit?.lang); return; }
   if (intent === 'next' && !queueInfo().waiting.length) {
     toast('Nobody is waiting.', 'info');
     speak('Nobody is waiting.');
@@ -381,7 +391,7 @@ function voiceTargetVisit() {
   return state.visits.filter((v) => sameDay(v.confirmedAt)).sort((a, b) => (b.confirmedAt || 0) - (a.confirmedAt || 0))[0] || null;
 }
 
-async function voiceOnPrescription(intent) {
+async function voiceOnPrescription(intent, lang) {
   const v = voiceTargetVisit();
   if (!v) { toast('No saved prescription yet.', 'info'); speak('There is no prescription yet.'); return; }
   // The wake microphone stays closed (switching) until the next microphone is open, so it can't take the
@@ -392,6 +402,8 @@ async function voiceOnPrescription(intent) {
   if (state.view !== 'rx' || state.rxId !== v.id) { state.rxId = v.id; show('rx'); }
   if (intent === 'explain') {
     openPanel('explain');
+    // "hindi mein samjhao", "telugu lo cheppandi": the language said wins
+    if (lang && $('#explain-lang') && lang in PATIENT_LANGS) { $('#explain-lang').value = lang; state.teach = null; renderExplainLines(v, lang); }
     explainToPatient(v.id); // marks itself busy before its first await
     state.hf.switching = false;
     return;
@@ -434,9 +446,9 @@ function handOverByVoice() {
 }
 
 // The 🎙 button on the nurse desk and the prescription page: one command, no wake word needed.
-const NURSE_VOICE_HELP = 'Say “print”, “print and hand over” or “hand over” (English, Hindi or Telugu)';
+const NURSE_VOICE_HELP = 'Say “print”, “print and hand over”, “hand over” or “explain in Hindi / Telugu” (English, Hindi or Telugu)';
 function nurseVoiceButton() {
-  return micAvailable() ? `<button class="btn btn-voice" type="button" id="btn-nurse-voice" title="${esc(NURSE_VOICE_HELP)}">🎙 Print / hand over by voice</button>` : '';
+  return micAvailable() ? `<button class="btn btn-voice" type="button" id="btn-nurse-voice" title="${esc(NURSE_VOICE_HELP)}">🎙 Print / hand over / explain by voice</button>` : '';
 }
 async function nurseVoiceCommand(btn) {
   if (state.nurseVoice) { state.nurseVoice.stop(); return; }
@@ -456,8 +468,8 @@ async function nurseVoiceCommand(btn) {
       scheduleWake(300); // hands-free (if on) listens for "ClinVox" again
       if (!heard.trim()) { toast('Nothing heard.', 'info'); return; }
       const hit = parseWake(heard, { role: 'nurse', awake: true });
-      if (hit && ['print', 'printHandover', 'handover'].includes(hit.intent)) runWakeIntent(hit.intent);
-      else { toast(`Not understood: “${heard}”. ${NURSE_VOICE_HELP}.`, 'warn'); speak('Say print, or print and hand over, or hand over.'); }
+      if (hit && ['print', 'printHandover', 'handover', 'explain'].includes(hit.intent)) runWakeIntent(hit.intent, hit);
+      else { toast(`Not understood: “${heard}”. ${NURSE_VOICE_HELP}.`, 'warn'); speak('Say print, print and hand over, hand over, or explain.'); }
     },
     onError: (code) => { if (code !== 'no-speech' && code !== 'aborted') toast(speechErrorMessage(code), 'warn'); },
   });
@@ -538,6 +550,9 @@ async function refreshClinic({ quiet = true } = {}) {
     const sig = JSON.stringify([data.appointments.map((a) => [a.id, a.status]), data.visits.map((v) => [v.id, v.editedAt || v.confirmedAt])]);
     state.appointments = data.appointments || [];
     state.visits = data.visits || [];
+    const { events, snapshot } = queueEvents(state.queueSnap || null, state.appointments);
+    state.queueSnap = snapshot;
+    if (events.length && callTokensHere()) events.forEach(queueAnnouncement);
     const readyIds = state.appointments.filter(isReady).map((a) => a.id);
     if (state.role === 'nurse' && state.readyIds) {
       const fresh = state.appointments.filter((a) => isReady(a) && !state.readyIds.includes(a.id));
@@ -556,6 +571,28 @@ async function refreshClinic({ quiet = true } = {}) {
     if (!quiet) toast(`Could not reach the clinic server: ${err.message}`, 'error');
     return false;
   }
+}
+
+// ---------- calling tokens aloud ----------
+// When the doctor calls a patient in (or presses "Call again"), the nurse desk (in the waiting area)
+// chimes and says "Token 5, Ravi, please go to the doctor's room" in the patient's language first, then the clinic's other languages. It waits until no microphone
+// is open, so an announcement is never heard as a command.
+const callTokensHere = () => (state.settings.callTokens ?? (state.role === 'nurse')) && synthesisSupported();
+function queueAnnouncement({ kind, appt }) {
+  state.announcements = state.announcements || [];
+  if (kind === 'call') toast(`📢 Calling Token ${appt.token}: ${appt.patient?.name || ''} to the doctor`, 'info');
+  state.announcements.push({ kind, appt });
+  pumpAnnouncements();
+}
+function pumpAnnouncements() {
+  const list = state.announcements || [];
+  if (!list.length || state.announcing) return;
+  const micOpen = state.listening || state.command.listener || state.nurseVoice || state.field || saving;
+  if (micOpen || isSpeaking() || !['home', 'rx'].includes(state.view)) return;
+  const { kind, appt } = list.shift();
+  state.announcing = true;
+  const done = () => { state.announcing = false; setTimeout(pumpAnnouncements, 400); };
+  chime().then(() => speakSequence(announcementQueue(kind, appt, state.settings.announceLangs || ['en']), { onEnd: done }));
 }
 
 let pinAsked = false;
@@ -1328,7 +1365,7 @@ function renderReview() {
     : d.editingId
       ? '<h1>Edit saved prescription</h1><p class="muted">Change or add anything, then confirm to update it. Discard keeps the saved version.</p>'
       : consultFromQueue
-        ? `<h1>Consultation · Token ${esc(d.token ?? '')}</h1><p class="muted">The nurse's intake and the patient's history are below. Dictate the prescription, then say “save”: the nurse prints it.</p>`
+        ? `<h1>Consultation · Token ${esc(d.token ?? '')} <button class="btn btn-ghost btn-sm" id="btn-recall" type="button" title="The waiting room hears the token again">📢 Call again</button></h1><p class="muted">The nurse's intake and the patient's history are below. Dictate the prescription, then say “save”: the nurse prints it.</p>`
         : '<h1>Review before saving</h1><p class="muted">Check anything highlighted. Nothing is saved until you confirm.</p>';
   const h = patientHistory(d.patient, state.visits, state.appointments, { excludeAppointmentId: d.appointmentId, excludeVisitId: d.editingId, current: d });
   const suggestions = !intake && h.suggestions.length ? `
@@ -1339,7 +1376,7 @@ function renderReview() {
     </div>` : '';
   const commands = intake
     ? ['Vitals: “BP 120 by 80”, “temperature 101”, “weight 60 kg”', 'Complaints: “cough for 3 days”', '“Note: allergic to penicillin”', '“Send” (to the doctor) · “Read back” · “Discard”', 'Say several things at once, then “send”']
-    : ['Say the whole prescription, then “save”', '“Save” · “Send to nurse”', '“Same as last time”', '“Diagnosis viral fever” · “BP 120 by 80”', '“Amoxicillin for 5 days”', '“Change Paracetamol to 500 mg”', '“Add Cetirizine 10 mg at night for 5 days”', '“Remove Cetirizine”', '“Yes” (keep a flagged medicine)', '“Note: recheck BP next visit”', '“Review in 1 week”', '“Read back” · “Discard”'];
+    : ['Say the whole prescription, then “save”', '“Save” · “Send to nurse”', '“Same as last time”', '“Diagnosis viral fever” · “BP 120 by 80”', '“Amoxicillin for 5 days”', '“Change Paracetamol to 500 mg”', '“Add Cetirizine 10 mg at night for 5 days”', '“Remove Cetirizine”', '“Yes” (keep a flagged medicine)', '“Use suggested dose” (child dose)', '“Note: recheck BP next visit”', '“Review in 1 week”', '“Read back” · “Discard”'];
   $('#view-review').innerHTML = `
     <div class="review-head">
       <div>${head}</div>
@@ -1422,6 +1459,13 @@ function renderReview() {
     </div>`;
   bindReview();
   $('#issues')?.addEventListener('click', (e) => {
+    const use = e.target.closest('[data-use-dose]');
+    if (use) {
+      const [i, strength] = use.dataset.useDose.split(':').map(Number);
+      const reply = useSuggestedDose(i, strength);
+      if (reply) { renderReview(); toast(`✓ ${reply}`, 'ok'); }
+      return;
+    }
     const b = e.target.closest('[data-ack]');
     if (!b) return;
     acknowledge([b.dataset.ack]);
@@ -1473,6 +1517,17 @@ function syncAcknowledgements(d) {
     }
   }
   ackSnapshot = { id: d.id, meds };
+}
+
+// Child dose check: take the suggested strength (per tablet/dose, in mg) for medicine `i`.
+function useSuggestedDose(i, strength) {
+  const m = state.draft?.medications?.[i];
+  if (!m || !(strength > 0)) return '';
+  m.strength = strength;
+  m.unit = 'mg';
+  m.unitAssumed = false;
+  persistDraft();
+  return `${m.drug} changed to ${strength} mg (child dose)`;
 }
 
 function acknowledge(keys) {
@@ -1574,6 +1629,12 @@ function bindReview() {
   if (back) back.onclick = () => { state.appendMode = false; state.flow = state.draft.kind === 'intake' ? 'intake' : 'consult'; state.transcript = state.draft.transcript; show('capture'); };
   $('#btn-addmore').onclick = () => { stopSpeaking(); state.appendMode = true; state.transcript = ''; show('capture'); };
   $('#btn-readback').onclick = readBack;
+  const recall = $('#btn-recall');
+  if (recall) recall.onclick = () => {
+    updateAppointment(state.draft.appointmentId, { recall: true })
+      .then(() => toast(`📢 Token ${state.draft.token} called again in the waiting room.`, 'ok'))
+      .catch((err) => toast(`Could not call again: ${err.message}`, 'error'));
+  };
   $('#btn-voicecmd').onclick = onSpeakButton;
   bindFlowCommand();
   $('#rv-lang').onchange = (e) => {
@@ -1648,7 +1709,7 @@ function updateIssues() {
       : `<div class="issue issue-ok">✔ Ready to save. ${v.warnings.length ? 'Check the warnings below, then say “Save”.' : 'Say “Save” to send it to the nurse for printing.'}</div>`;
     box.innerHTML = ok
       + v.blocking.map((b) => (b.ack
-        ? `<div class="issue issue-block issue-ack"><span>⚠ ${esc(b.message)}</span><button type="button" class="btn btn-sm ack-btn" data-ack="${esc(b.key)}">I've checked</button></div>`
+        ? `<div class="issue issue-block issue-ack"><span>⚠ ${esc(b.message)}</span>${b.suggest ? `<button type="button" class="btn btn-sm ack-btn use-dose" data-use-dose="${b.medIndex}:${b.suggest.strength}">Use ${esc(b.suggest.strength)} mg</button>` : ''}<button type="button" class="btn btn-sm ack-btn" data-ack="${esc(b.key)}">I've checked</button></div>`
         : `<div class="issue issue-block">✖ ${esc(b.message)}</div>`)).join('')
       + v.warnings.map((w) => `<div class="issue ${w.acknowledged ? 'issue-acked' : 'issue-warn'}">${w.acknowledged ? '✔' : '⚠'} ${esc(w.message)}</div>`).join('')
       + (unclear.length ? `<div class="issue issue-warn">⚠ The AI model was unsure about: ${esc(unclear.map((p) => unclearLabel(d, p)).join(', '))}. Please check.</div>` : '');
@@ -1786,6 +1847,13 @@ function stopCommandListening() {
 
 // "… and save" / "… send" at the end: apply everything said, then save (doctor) or send (nurse).
 const SAVE_TAIL = /^(.*?)[\s,.;]*(?:\b(?:and|then|aur|phir|mariyu|inka|tarvata)\s+)?\b(save and print|confirm and print|print|save(?: it)?|confirm|send(?: (?:it|to (?:the )?(?:doctor|nurse)))?)(?:\s+(?:karo|kar do|karein|kijiye|kar dijiye|do|cheyyandi|cheyandi|cheyi|chey|cheyyi))?[\s.!]*$/;
+// Does this text carry an instruction or clinical content, rather than only "to the doctor" words?
+function saysSomething(text, d) {
+  const p = parseTranscript(text, { expectName: false });
+  if (p.medications.length || p.complaints.length || p.findings.length || p.diagnosis || p.advice.length || p.followUpDays != null) return true;
+  const c = parseCommand(text, d);
+  return c.type !== 'unknown' && c.type !== 'confirm' || Boolean(c.ask);
+}
 const SPEAK_FIRST = new Set(['notConfirm', 'note', 'advice', 'setName', 'discard', 'readback', 'repeatLast']);
 
 /**
@@ -1809,7 +1877,11 @@ function handleVoiceInput(raw) {
   const first = parseCommand(n, d);
   if (first.type === 'confirm' || SPEAK_FIRST.has(first.type) && !(first.type === 'readback' && n.split(' ').length > 4)) {
     // A plain "save" / "confirm", or a command that must see the whole sentence (notes keep the original words).
-    if (!(first.type === 'confirm' && SAVE_TAIL.test(n) && n.match(SAVE_TAIL)[1].trim())) { handleCommand(raw); return; }
+    // "X and save" keeps X as an instruction. But when the whole utterance is already a plain send/save
+    // ("daktar daggaraku send", "doktar ke pas send do", as Chrome writes Telugu/Hindi script), the words
+    // before "send" only say where it goes: send it.
+    const lead = first.type === 'confirm' && SAVE_TAIL.test(n) ? n.match(SAVE_TAIL)[1].trim() : '';
+    if (!lead || !saysSomething(lead, d)) { handleCommand(raw); return; }
   }
   const tail = n.match(SAVE_TAIL);
   const body = (tail ? tail[1] : n).trim().replace(/^(?:ok|okay|so)\s+/, '');
@@ -1915,6 +1987,13 @@ function handleCommand(text, { quiet = false, cmd: given } = {}) {
       }
       acknowledge([first.key]);
       reply = 'Noted';
+      break;
+    }
+    case 'useSuggested': {
+      const v = validateDraft(d);
+      const issue = v.blocking.find((b) => b.suggest);
+      if (!issue) { reply = 'There is no suggested dose to use'; break; }
+      reply = useSuggestedDose(issue.medIndex, issue.suggest.strength);
       break;
     }
     case 'updateMed': {
@@ -2280,6 +2359,7 @@ function renderRx() {
   const p = rec.patient || {};
   const when = new Date(rec.confirmedAt);
   const line = (label, value) => (value ? `<p><span class="rx-label">${label}</span>${esc(value)}</p>` : '');
+  const plang = cardLangFor(rec);
   $('#view-rx').innerHTML = `
     <div class="rx-toolbar no-print">
       <button class="btn btn-primary" id="btn-next" type="button">${state.role === 'nurse' ? '← Nurse desk' : state.role === 'doctor' && queueInfo().waiting.length ? `▶ Next patient (Token ${queueInfo().waiting[0].token})` : '🎙 Next patient'}</button>
@@ -2287,6 +2367,9 @@ function renderRx() {
       ${state.role === 'nurse' && apptForVisit(rec.id) && apptForVisit(rec.id).status !== 'completed' ? '<button class="btn btn-success" id="btn-handover" type="button">✓ Handed over</button>' : ''}
       ${state.role === 'doctor' ? '' : '<button class="btn" id="btn-print" type="button">🖨 Print / save PDF</button>'}
       ${state.role === 'nurse' && apptForVisit(rec.id) && apptForVisit(rec.id).status !== 'completed' ? nurseVoiceButton() : ''}
+      <label class="rx-explain" title="Language of the printed timetable and the QR phone page">🗓
+        <select id="rx-lang" aria-label="Timetable language">${CARD_LANGS.map((l) => `<option value="${l}" ${l === plang ? 'selected' : ''}>${LANG_NAMES[l]}</option>`).join('')}</select>
+      </label>
       <button class="btn" id="btn-copy" type="button">Copy as text</button>
       <button class="btn" id="btn-fhir" type="button">Export FHIR R4 JSON</button>
       <button class="btn btn-ghost" id="btn-all" type="button">All visits</button>
@@ -2341,6 +2424,7 @@ function renderRx() {
       ${line('Advice', (rec.advice || []).join('; '))}
       ${rec.followUpDays ? line('Follow-up', `${formatDate(addDays(when, rec.followUpDays))} (in ${formatDays(rec.followUpDays)})`) : ''}
       <p class="rx-teachback" id="rx-teachback"${rec.teachBack ? '' : ' hidden'}>${esc(teachBackSummary(rec.teachBack))}</p>
+      ${patientCardHTML(rec, plang)}
       <footer class="rx-foot">
         <span>Confirmed ${rec.confirmedBy === 'voice' ? 'by voice ' : ''}at ${timeOf(when)}${rec.editedAt ? ` · edited ${formatDate(new Date(rec.editedAt))} ${timeOf(new Date(rec.editedAt))}` : ''} · dictated with ${DICTATED_WITH[rec.dictatedWith] || 'ClinVox'}</span>
         <span class="rx-sign">Signature</span>
@@ -2354,6 +2438,10 @@ function renderRx() {
   };
   const nv = $('#btn-nurse-voice');
   if (nv) nv.onclick = () => nurseVoiceCommand(nv);
+  $('#rx-lang').onchange = (e) => {
+    state.rxLang = { ...(state.rxLang || {}), [rec.id]: e.target.value };
+    renderRx();
+  };
   const handover = $('#btn-handover');
   if (handover) handover.onclick = () => markHandedOver(apptForVisit(rec.id).id);
   if (!$('#btn-edit')) { bindRxRest(rec, s, p, when); return; }
@@ -2490,7 +2578,7 @@ function bindExplain(rec) {
   const btn = $('#btn-explain');
   const box = $('#explain');
   if (!btn || !box) return;
-  $('#explain-lang').value = rec.teachBack?.lang in PATIENT_LANGS ? rec.teachBack.lang : patientLangFor(rec.language || state.language);
+  $('#explain-lang').value = rec.teachBack?.lang in PATIENT_LANGS ? rec.teachBack.lang : cardLangFor(rec); // the intake's language
   renderExplainLines(rec, explainLang());
   $('#explain-lang').onchange = () => { state.teach = null; renderExplainLines(rec, explainLang()); };
   btn.onclick = () => {
@@ -2708,6 +2796,56 @@ function bindRxRest(rec, s, p, when) {
   };
 }
 
+// ---------- talking prescription: the patient's language ----------
+// The patient's language: chosen on this screen, else the language of the nurse's intake, else this desk's.
+function cardLangFor(rec) {
+  const chosen = state.rxLang?.[rec.id];
+  if (chosen) return chosen;
+  const a = apptForVisit(rec.id);
+  return shortLang(a?.language || rec.intakeLanguage || rec.language || state.settings.language);
+}
+
+const doseCount = (n) => (n === 0.5 ? '½' : n === 1.5 ? '1½' : n === 2.5 ? '2½' : String(n));
+const SLOT_ICONS = ['☀️', '🌤️', '🌇', '🌙'];
+const PC_HEAD = {
+  en: { title: 'How to take your medicines', med: 'Medicine', food: 'Food', days: 'How long', scan: 'Scan with any phone to hear this in Hindi, Telugu or English' },
+  hi: { title: 'दवा कैसे लें', med: 'दवा', food: 'खाना', days: 'कितने दिन', scan: 'किसी भी फ़ोन से स्कैन करें और हिंदी, तेलुगु या अंग्रेज़ी में सुनें' },
+  te: { title: 'మందులు ఎలా వేసుకోవాలి', med: 'మందు', food: 'భోజనం', days: 'ఎన్ని రోజులు', scan: 'ఏ ఫోన్‌తోనైనా స్కాన్ చేసి తెలుగు, హిందీ లేదా ఇంగ్లీష్‌లో వినండి' },
+};
+const qrBase = () => state.settings.publicUrl || location.origin;
+
+// Printed under the prescription: a timetable in the patient's language (icons for morning / afternoon /
+// evening / night) and the QR code that opens the talking prescription on a phone.
+function patientCardHTML(rec, lang) {
+  if (!(rec.medications || []).length) return '';
+  const p = patientInstructions(rec, lang);
+  const h = PC_HEAD[lang] || PC_HEAD.en;
+  const rows = p.medicines.map((m) => {
+    const s = m.schedule;
+    const x = m.parts;
+    const when = s.mode === 'slots' && !s.hours
+      ? p.slotNames.map((_, k) => `<td class="pc-slot ${s.slots[k] ? 'on' : ''}">${s.slots[k] ? esc(doseCount(s.slots[k])) : '–'}</td>`).join('')
+      : `<td colspan="4" class="pc-mode">${esc([x.amount, x.when].filter(Boolean).join(', '))}</td>`;
+    return `<tr><td><strong>${esc(m.drug)}</strong>${s.amount.kind !== 'tablet' && s.mode === 'slots' && !s.hours ? `<br><small>${esc(x.amount)}</small>` : ''}</td>${when}<td>${esc(x.food)}</td><td>${esc(x.durationShort)}</td></tr>`;
+  }).join('');
+  let qr = '';
+  try { qr = qrSvg(listenUrl(qrBase(), rec, { clinicName: state.settings.clinicName, lang }), { label: 'Talking prescription QR code' }); } catch { qr = ''; }
+  const local = /^https?:\/\/(?:localhost|127\.|\[::1\])/.test(qrBase());
+  return `<section class="pc" lang="${lang}">
+      <div class="pc-main">
+        <h3>${esc(h.title)}</h3>
+        <table class="pc-grid">
+          <thead><tr><th>${esc(h.med)}</th>${p.slotNames.map((n, k) => `<th><span aria-hidden="true">${SLOT_ICONS[k]}</span> ${esc(n)}</th>`).join('')}<th>🍽 ${esc(h.food)}</th><th>${esc(h.days)}</th></tr></thead>
+          <tbody>${rows}</tbody>
+        </table>
+        ${p.advice.length ? `<p class="pc-advice">${esc(p.advice.join(' '))}</p>` : ''}
+        ${p.review ? `<p class="pc-review">📅 ${esc(p.review)}</p>` : ''}
+      </div>
+      ${qr ? `<figure class="pc-qr">${qr}<figcaption>🔊 ${esc(h.scan)}</figcaption></figure>` : ''}
+    </section>
+    ${local && qr ? '<p class="pc-note no-print">ⓘ The QR code points to this computer (localhost), so phones cannot open it. Set the clinic\'s network address in ⚙ Settings.</p>' : ''}`;
+}
+
 // ---------- settings ----------
 function openSettings() {
   const s = state.settings;
@@ -2727,6 +2865,17 @@ function openSettings() {
       <label class="tick"><input type="checkbox" name="listenAfterReadBack" ${s.listenAfterReadBack ? 'checked' : ''}> Listen for “Confirm” after the read-back</label>
       <label class="tick"><input type="checkbox" name="allowCloudSpeech" ${s.allowCloudSpeech ? 'checked' : ''}> Use the browser's cloud speech service when on-device speech is not available</label>
       <label class="tick tick-wrap"><input type="checkbox" name="handsFree" ${s.handsFree ? 'checked' : ''}> Hands-free mode: “ClinVox, next patient” (doctor) or “ClinVox, new patient” (nurse) starts a dictation, “done” finishes it</label>
+      <fieldset class="settings-group">
+        <legend>📢 Calling tokens and the talking prescription</legend>
+        <label class="f">Call tokens aloud on this screen<select name="callTokens">
+          <option value="" ${s.callTokens == null ? 'selected' : ''}>Automatic (nurse desk: on, doctor: off)</option>
+          <option value="on" ${s.callTokens === true ? 'selected' : ''}>On</option>
+          <option value="off" ${s.callTokens === false ? 'selected' : ''}>Off</option></select></label>
+        <p class="muted small">Tokens are called in the patient's language first, then in:</p>
+        <div class="tick-row">${Object.entries(LANG_NAMES).map(([k, n]) => `<label class="tick"><input type="checkbox" name="announceLangs" value="${k}" ${(s.announceLangs || ['en']).includes(k) ? 'checked' : ''}> ${n}</label>`).join('')}</div>
+        <label class="f">Address for the prescription QR code<input name="publicUrl" value="${esc(s.publicUrl || '')}" placeholder="${esc(location.origin)}"></label>
+        <p class="muted small">Phones open the talking prescription at this address. Use the clinic's network or internet address (not localhost), e.g. http://192.168.1.20:3000.</p>
+      </fieldset>
       <p class="muted small">Speech now: ${{ local: 'on-device, audio never leaves this computer', cloud: 'browser cloud service', off: 'off (type or Wispr Flow)' }[speechMode()]}. Turn the option off to guarantee audio is never sent to a cloud service.</p>
       <p class="muted small">🖨 Printing uses this computer's printer (A5 prescription). To print with no dialog after “save and print”, start Chrome with <code>--kiosk-printing</code>: it then prints straight to the default printer.</p>
       <div class="ai-box ${c.llmEnabled ? 'on' : ''}">
@@ -2753,6 +2902,9 @@ function openSettings() {
       autoReadBack: fd.get('autoReadBack') === 'on',
       listenAfterReadBack: fd.get('listenAfterReadBack') === 'on',
       allowCloudSpeech: fd.get('allowCloudSpeech') === 'on',
+      callTokens: { on: true, off: false }[fd.get('callTokens')] ?? null,
+      announceLangs: fd.getAll('announceLangs').map(String),
+      publicUrl: String(fd.get('publicUrl') || '').trim().replace(/\/+$/, ''),
     };
     state.language = state.settings.language;
     saveSettings(state.settings);
@@ -2822,6 +2974,7 @@ async function init() {
   // Keep the queue live: the nurse's new patients appear on the doctor's screen within a few seconds.
   setInterval(() => { if (document.visibilityState === 'visible') refreshClinic(); }, 4000);
   setInterval(handsFreeTick, 700);
+  setInterval(pumpAnnouncements, 1000); // announcements wait for a free moment (no open microphone)
 }
 
 init();

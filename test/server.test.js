@@ -182,3 +182,17 @@ test('clinic store: PIN, same-origin and JSON are enforced; import is de-duplica
   assert.equal(first.skipped, 1);
   assert.equal((await (await api(base, '/api/import', 'POST', { visits }, pin)).json()).added, 0);
 });
+
+test('waiting room: "call again" marks a called patient, and the board and talking-prescription pages are served', async () => {
+  const base = await startServer();
+  const a = await (await api(base, '/api/appointments', 'POST', { patient: { name: 'Ravi' }, language: 'hi-IN' })).json();
+  assert.equal(a.language, 'hi-IN');
+  let r = await (await api(base, `/api/appointments/${a.id}`, 'PATCH', { recall: true })).json();
+  assert.equal(r.recalledAt, undefined, 'a patient still waiting is not called again');
+  await api(base, `/api/appointments/${a.id}`, 'PATCH', { status: 'with-doctor' });
+  r = await (await api(base, `/api/appointments/${a.id}`, 'PATCH', { recall: true })).json();
+  assert.ok(r.recalledAt > 0);
+  for (const path of ['/listen.html', '/js/listen.js', '/js/announce.js', '/js/patient-voice.js', '/js/qr.js', '/css/listen.css']) {
+    assert.equal((await fetch(`${base}${path}`)).status, 200, path);
+  }
+});

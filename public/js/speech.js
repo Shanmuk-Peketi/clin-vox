@@ -157,7 +157,49 @@ export function speak(text, { lang = 'en-IN', rate = 1, onEnd } = {}) {
 }
 
 export function stopSpeaking() {
+  sequenceGen++;
   speakingSince = 0;
   speechSeq++;
   if (synthesisSupported()) window.speechSynthesis.cancel();
+}
+
+/** Say several things one after another, e.g. the same announcement in Hindi, then English. */
+// stopSpeaking() (or another sequence) ends a sequence; onEnd still runs once, so callers can tidy up.
+let sequenceGen = 0;
+export function speakSequence(items, { rate = 0.95, onEnd, onItem } = {}) {
+  const list = (items || []).filter((x) => x && x.text);
+  const gen = ++sequenceGen;
+  const next = (i) => {
+    if (i >= list.length || gen !== sequenceGen) { onEnd?.(); return; }
+    onItem?.(i);
+    speak(list[i].text, { lang: list[i].lang, rate, onEnd: () => next(i + 1) });
+  };
+  next(0);
+}
+
+/** A short two-tone chime before an announcement, made with Web Audio (no sound files). */
+let audioCtx = null;
+export function chime() {
+  return new Promise((resolve) => {
+    try {
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      if (!Ctx) { resolve(); return; }
+      audioCtx = audioCtx || new Ctx();
+      if (audioCtx.state === 'suspended') audioCtx.resume();
+      const t0 = audioCtx.currentTime + 0.02;
+      [[880, 0], [660, 0.32]].forEach(([f, at]) => {
+        const o = audioCtx.createOscillator();
+        const g = audioCtx.createGain();
+        o.type = 'sine';
+        o.frequency.value = f;
+        g.gain.setValueAtTime(0.0001, t0 + at);
+        g.gain.exponentialRampToValueAtTime(0.25, t0 + at + 0.03);
+        g.gain.exponentialRampToValueAtTime(0.0001, t0 + at + 0.6);
+        o.connect(g).connect(audioCtx.destination);
+        o.start(t0 + at);
+        o.stop(t0 + at + 0.65);
+      });
+      setTimeout(resolve, 950);
+    } catch { resolve(); }
+  });
 }

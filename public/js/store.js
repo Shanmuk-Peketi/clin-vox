@@ -17,6 +17,13 @@ export const DEFAULT_SETTINGS = {
   handsFree: false,
   // Wispr Flow as the speech engine: Flow types into the boxes, "done" at the end structures the dictation.
   flowMode: false,
+  // Call tokens aloud on this screen: null = automatic (on at the nurse desk), true / false = always / never.
+  callTokens: null,
+  // Languages tokens are called in, after the patient's own language: 'en', 'hi', 'te'.
+  announceLangs: ['en'],
+  // Address phones use to open the talking prescription from its QR code (e.g. https://clinvox.example.org).
+  // Empty: the address this screen was opened with.
+  publicUrl: '',
 };
 
 function read(key, fallback) {

@@ -384,6 +384,12 @@ export function parseMedication(entry, spoken, segment) {
   });
   for (const rule of INSTR_RULES) if (rule.re.test(work)) addInstruction(med, rule.text);
   if (med.instructions.includes('after every episode')) med.instructions = med.frequency === 'after every episode' ? '' : 'after every episode';
+  // "Pan D 1 daily", "Pan D 2 times a day": a bare 1-4 before "daily"/"times" is how many, not a strength,
+  // unless it is one of the medicine's real strengths ("Glimepiride 1 daily" stays 1 mg).
+  if (entry && Array.isArray(entry.strengths)) {
+    // Only right after a word ("Pan D 1 daily"): in "Amoxicillin 500 3 times a day" the 500 is the strength.
+    work = work.replace(/^(\s*)([1-4])(\s+(?:daily|a day|per day|times?|baar)\b)/i, (all, pre, n, post) => (entry.strengths.includes(Number(n)) ? all : pre + ' '.repeat(n.length) + post));
+  }
   const s = pickStrength(work);
   med.strength = s.value;
   med.unit = s.unit;
@@ -1073,6 +1079,8 @@ function matchMedicationIndex(spoken, record) {
 }
 
 // Words that describe a dose or its timing: never the start of a medicine's name.
+// Command verbs: never the start of a medicine's name ("add 1 more" is not a drug called Add).
+const ADD_WORDS = new Set(['add', 'give', 'prescribe', 'start', 'plus', 'more', 'another', 'new']);
 const DETAIL_WORDS = new Set(`a an the it its this that and also then only ok okay so please take give make change set dose duration strength
   for till upto x at in on of with without before after food meal meals empty stomach morning evening night noon bedtime daily once twice thrice
   times time day days week weeks month months sos stat continue continued jari jaari od bd bid tds tid qid hs ac pc mg ml mcg tablet tablets tab
@@ -1118,20 +1126,22 @@ function editTarget(record, named, what, pronoun) {
 
 // Whole-utterance phrases. A command such as Save only counts when nothing else is said with it,
 // so "send him for chest x-ray" or "save this as a note" never saves.
-const CMD_FILLER = "(?:please|pls|kindly|ok|okay|oke|now|ji|jee|doctor|doc|sir|madam|then|so|and|just|yes|yeah|haan|han|haa|ha|sari|sare|achha|accha|acha|theek hai|thik hai|ab|abhi|ippudu|fine|good|great|perfect|done|all good|looks good|looks fine|all fine|everything is fine|everything fine|it'?s fine|that'?s it|that'?s all|that is all|thank you|thanks|correct|right|alright|all right)";
+const CMD_FILLER = "(?:please|pls|kindly|ok|okay|oke|now|ji|jee|doctor|doc|sir|madam|then|so|and|just|yes|yeah|haan|han|haa|ha|sari|sare|avunu|avnu|aunu|sarey|achha|accha|acha|theek hai|thik hai|ab|abhi|ippudu|fine|good|great|perfect|done|all good|looks good|looks fine|all fine|everything is fine|everything fine|it'?s fine|that'?s it|that'?s all|that is all|thank you|thanks|correct|right|alright|all right)";
 const CMD_SUFFIX = '(?:karo|karein|karen|kar do|kardo|kar dijiye|kar dijie|kijiye|kijie|kariye|karna|kar|cheyyi|cheyi|chey|cheyyandi|cheyandi|cheseyi|cheseyandi|chesey|cheyyara|cheyara|do)';
 const CMD_OBJ = '(?:it|this|that|the prescription|this prescription|prescription|the record|this record|record|the visit|this visit|visit|the intake|intake|ise|isko|ye|yeh|idi|dini|it all|everything|all)';
-const CMD_DESK = '(?:the\\s+)?(?:nurse desk|nurse|nars|doctor|daktar|doktar|desk|reception|counter)';
+// "doctor garu", "doctor sahab": the respectful forms nurses use.
+const CMD_DESK = '(?:the\\s+)?(?:nurse desk|nurse|nars|doctor|daktar|doktar|desk|reception|counter)(?:\\s+(?:garu|gaaru|gari|gaari|sahab|saab|sahib|ji))?';
 const CMD_SEND_VERB = '(?:send|bhejo|bhej do|bhejdo|bhejiye|bhejein|panpandi|pampandi|panpu|pampu|pampinchandi|panpinchandi)';
 const CMD_AND = '\\s+(?:and|aur|&|then)\\s+';
 const SAVE_PHRASE = `(?:save|confirm|confirmed)(?:\\s+${CMD_OBJ})?(?:\\s+${CMD_SUFFIX})?`;
-const SEND_PHRASE = `(?:${CMD_SEND_VERB}(?:\\s+${CMD_OBJ})?(?:\\s+(?:back\\s+)?(?:to|ko)\\s+${CMD_DESK})?|${CMD_DESK}\\s+(?:ko|ki|ku|ke paas|kosam)\\s+${CMD_SEND_VERB})(?:\\s+${CMD_SUFFIX})?`;
+const SEND_PHRASE = `(?:${CMD_SEND_VERB}(?:\\s+${CMD_OBJ})?(?:\\s+(?:back\\s+)?(?:to|ko)\\s+${CMD_DESK})?|${CMD_DESK}\\s+(?:ko|ki|ku|ke paas|ke pas|ke paash|paas|pas|kosam|daggaraku|daggarku|daggarki|daggaraki|daggaraki|degaraku|degarki|degaraki|dagaraku|dagarki|daggara|dagara|vaddaku)\\s+${CMD_SEND_VERB})(?:\\s+${CMD_SUFFIX})?`;
 const wholeUtterance = (core) => new RegExp(`^(?:${CMD_FILLER}\\s+)*(?:${core})(?:\\s+${CMD_FILLER})*$`);
 const CONFIRM_RE = wholeUtterance(`${SAVE_PHRASE}(?:${CMD_AND}(?:${SEND_PHRASE}|${SAVE_PHRASE}))?|${SEND_PHRASE}`);
 const PRINT_RE = wholeUtterance(`(?:(?:${SAVE_PHRASE}|${SEND_PHRASE})${CMD_AND})?print(?:\\s+${CMD_OBJ})?(?:\\s+${CMD_SUFFIX})?(?:${CMD_AND}(?:${SAVE_PHRASE}|${SEND_PHRASE}))?`);
 const NOT_CONFIRM_RE = /\b(?:don'?t|do not|not|never|mat|na|nahi|nahin)\s+(?:\w+\s+)?(?:confirm|save|send|print)\b|\b(?:confirm|save|send|print)\w*\s+(?:\w+\s+)?(?:mat|nahi|nahin|vaddu|kaadu|cheyyaku|cheyyakandi)\b|\b(?:confirm|save|send|print)\w*\s+na\s+(?:karo|karein|karen|kijiye|kar|karna)\b/;
 // A short "yes" to a warning the app asked the doctor to confirm.
 const ACK_WORD = "(?:yes|yeah|haan|han|haa|avunu|avnu|avunandi|correct|that'?s correct|that is correct|correct hai|theek hai|thik hai|theek he|thik he|sahi hai|sahi he|haan ji|han ji|ha ji|ji haan|ji han|ji ha)";
+const USE_SUGGESTED_RE = /^(?:(?:ok|okay)\s+)?(?:(?:use|take|give|apply|make it|change to|put)\s+(?:the\s+)?)?(?:suggested|recommended|safe|child|children's|childs|paediatric|pediatric|bachche ki|pillala)\s+(?:dose|dosage|dose wala|matra)(?:\s+(?:please|lagao|lagaiye|rakho|rakhiye|do|dijiye|karo|kar do|pettandi|pettu|ivvandi|vaadandi|vadandi))?$/;
 const ACK_RE = new RegExp(`^(?:(?:ok|okay|oke)\\s+)?${ACK_WORD}(?:\\s+(?:${ACK_WORD}|ji|sir|madam|doctor|please))*$`);
 const DISCARD_WORD = '(?:it|this|that|all|everything|the|whole|entire|thing|prescription|record|draft|visit|consultation|intake|entry|changes|form|ye|yeh|sab|idi|antha|anta|mottam|motham)';
 const DISCARD_RE = wholeUtterance(`(?:${DISCARD_WORD}\\s+)*(?:discard|cancel|radd|vaddu)(?:\\s+${DISCARD_WORD})*(?:\\s+${CMD_SUFFIX})?`);
@@ -1210,6 +1220,8 @@ export function parseCommand(rawText, record) {
   if (NOT_CONFIRM_RE.test(t)) return { type: 'notConfirm' };
   // "yes", "haan ji", "avunu", "correct": the doctor confirms the warnings the app asked about.
   if (ACK_RE.test(bare)) return { type: 'acknowledge' };
+  // "use suggested dose", "child dose lagao", "suggested dose pettandi": take the child dose the safety check offered.
+  if (USE_SUGGESTED_RE.test(bare)) return { type: 'useSuggested' };
   // "save and print", "print": save, then print the prescription. "Save", "confirm", "send to nurse": save.
   if (PRINT_RE.test(bare)) return { type: 'confirm', print: true };
   if (CONFIRM_RE.test(bare)) return { type: 'confirm' };
@@ -1253,7 +1265,20 @@ export function parseCommand(rawText, record) {
   if (DISCARD_RE.test(bare) || (/\bdiscard\b/.test(t) && !findMedicationMentions(t).length)) return { type: 'discard' };
   if (/\b(?:read(?: it)? back|read again|repeat|phir se|malli)\b/.test(t)) return { type: 'readback' };
 
-  const ADD_VERB = /^(?:(?:please|ok|okay|and|also|then)\s+)*(?:add|also add|give|also give|start|prescribe|plus|one more(?: medicine)?|new medicine)\s+(?:(?:one more|another|a|the|tablet|tab|capsule|cap|syrup|medicine)\s+)*(.+)$/;
+  // "add medicine", "add one more medicine", "dawai add karo": no medicine named yet, so ask for it.
+  if (/^(?:(?:please|ok|okay|and|also|then)\s+)*(?:(?:also\s+)?(?:add|give|prescribe)|new|another|(?:1|one) more)(?:\s+(?:1 more|one more|another|a|an|the|new|other|tablet|tablets|tab|capsule|cap|syrup|medicine|medicines|medication|drug|dawai|dawa|davai|mandu|mandulu|karo|kar do|kijiye|cheyyi|cheyyandi|cheyandi|please))*$/.test(t)
+    && /\b(?:add|give|prescribe|medicine|medicines|medication|drug|dawai|dawa|davai|mandu|mandulu|tablet|more)\b/.test(t)
+    || /^(?:(?:ek|1|one|aur|inko|oka|inkoka|another)\s+)*(?:dawai|dawa|davai|medicine|tablet|mandu|mandulu|goli)\s+(?:aur\s+)?(?:add|likho|likh do|do|dijiye|rasandi|rayandi|ivvandi)(?:\s+(?:karo|kar do|kijiye|karein|cheyyi|cheyyandi|cheyandi))?$/.test(t)) {
+    return { type: 'unknown', ask: 'Which medicine? Say the name, strength, how often and for how many days.' };
+  }
+  // Hindi / Telugu put "add karo / add cheyyandi" after the name, sometimes before the details:
+  // "cetirizine add cheyyandi 10 mg night 5 days" is "add cetirizine 10 mg night 5 days".
+  const midAdd = t.match(/^(.+?)\s+(?:also\s+)?add\s+(?:karo|karein|kar do|kijiye|cheyyi|cheyyandi|cheyandi)\s+(.+)$/);
+  if (midAdd && parseTranscript(midAdd[1]).medications.length) {
+    const r = parseCommand(`add ${midAdd[1]} ${midAdd[2]}`, record);
+    if (r.type === 'addMeds') return r;
+  }
+  const ADD_VERB = /^(?:(?:please|ok|okay|and|also|then)\s+)*(?:add|also add|give|also give|start|prescribe|plus|(?:one|1) more(?: medicine)?|new medicine)\s+(?:(?:one more|1 more|another|a|the|tablet|tab|capsule|cap|syrup|medicine)\s+)*(.+)$/;
   for (const re of [ADD_VERB, /^(.+?)\s+(?:add|also add)\s*(?:karo|karein|kar do|kijiye|cheyyi|cheyyandi|cheyandi)?$/]) {
     m = t.match(re);
     if (!m) continue;
@@ -1323,7 +1348,7 @@ export function parseCommand(rawText, record) {
     if (fresh.length) return { type: 'addMeds', meds: fresh };
     // A name the drug list does not know ("shelcal 500 once daily"): the leading words before the details.
     const lead = [];
-    for (const w of t.split(/\s+/)) { if (lead.length >= 3 || !/^[a-z][a-z-]{1,}$/.test(w) || DETAIL_WORDS.has(w)) break; lead.push(w); }
+    for (const w of t.split(/\s+/)) { if (lead.length >= 3 || !/^[a-z][a-z-]{1,}$/.test(w) || DETAIL_WORDS.has(w) || ADD_WORDS.has(w)) break; lead.push(w); }
     if (lead.length && lead.join('').length >= 3 && said.length) {
       const med = parseMedication(null, lead.join(' '), t.slice(lead.join(' ').length));
       return { type: 'addMeds', meds: [applyUnitAssumptions({ medications: [med] }).medications[0]] };
@@ -1353,7 +1378,8 @@ export function parseCommand(rawText, record) {
 // ---------- hands-free mode: wake phrases and the end of a dictation ----------
 // "ClinVox" and the ways speech recognition tends to hear it: "clin vox", "clinvoks", "klinvox", "clean vox",
 // "clinic vox", "clean box", "clinbox", and the romanized Devanagari / Telugu forms ("klinavoks", "klinvaks").
-const WAKE_WORD = '(?:c|k)l(?:i|ee|ea|e)n(?:ic|a|i)?\\s?(?:v|b)(?:o|a|aa)(?:x|ks|cks|cs|kes)';
+// Chrome also hears it as "Clinton box", "clint fox", "clean fox", "clean books", "Glenn vox" and "Kleenex".
+const WAKE_WORD = '(?:(?:c|k|g)l(?:i|ee|ea|e)nn?(?:ic|a|i|ton|t)?\\s?(?:v|b|f)(?:o|a|aa|oo)(?:x|ks|cks|cs|kes|xes)|kleenex|klenex|cleanex|kleenx)';
 const WAKE_RE = new RegExp(`^(?:(?:hey|hi|hello|ok|okay)\\s+)?${WAKE_WORD}(?![a-z])\\s*`);
 const WAKE_LEAD_FILLER_RE = /^(?:please|pls|plz|kindly|ok|okay|ji)(?:\s+|$)/;
 const WAKE_TAIL_FILLER_RE = /(?:^|\s+)(?:please|pls|plz|ji|now|sir|madam|thanks|thank you|garu|andi)$/;
@@ -1362,6 +1388,23 @@ const NEW_WORD = '(?:a\\s+)?(?:new|naya|nayi|nya|kotha|kotta|kottha|nyu)';
 const NURSE_PRINT = '(?:print|prent)(?: (?:it|this|the prescription|prescription|next|the next one))?';
 const NURSE_VERB = '(?:karo|kar do|kardo|karein|kijiye|kar dijiye|cheyandi|cheyyandi|cheyi|chey|cheyyi|please)';
 const NURSE_HANDOVER = '(?:(?:hand|haind|hyand|hend|hyaand)\\s?(?:over|ovar|owar|ovar)(?:ed)?|handed over|handover|give (?:it )?to (?:the )?patient|given to (?:the )?patient|(?:patient ko |unko |inko )?de (?:do|diya|diye|dijiye|dena)|diya|ivvandi|ichcheyandi|ichheyandi|ichcheshanu|ichchesanu|ichesanu|ichchanu|ichanu|ichcheyi)';
+// Nurse: "explain", "explain in Hindi", "patient ko hindi mein samjhao", "telugu lo cheppandi", "mandulu vivarinchandi":
+// play the talking prescription aloud. Any order of these words, as long as one of them is an explain verb.
+const EXPLAIN_VERB = new Set(['explain', 'eksplain', 'iksplain', 'explane', 'samjhao', 'samjhaao', 'samjhaiye', 'samjhayiye', 'samjha', 'samjhana', 'samjhado', 'samajhao', 'samajhaie', 'samajhaiye', 'samajha', 'samajhaao', 'samajhado',
+  'batao', 'bataiye', 'sunao', 'sunaiye', 'suna', 'cheppandi', 'chepandi', 'cheppu', 'vivarinchandi', 'vivarinchu', 'vinipinchandi', 'vinipinchu', 'read', 'play']);
+const EXPLAIN_LANG = { hindi: 'hi', hindee: 'hi', telugu: 'te', telugulo: 'te', telgu: 'te', english: 'en', inglish: 'en', angrezi: 'en', angreji: 'en' };
+const EXPLAIN_FILLER = new Set(['patient', 'patients', 'ko', 'ki', 'ke', 'unko', 'inko', 'unhe', 'inhe', 'it', 'the', 'this', 'medicines', 'medicine', 'prescription', 'dawai', 'dawaiyan', 'davai', 'dawa',
+  'mandulu', 'mandula', 'gurinchi', 'in', 'mein', 'me', 'mai', 'main', 'lo', 'to', 'him', 'her', 'them', 'out', 'aloud', 'loud', 'again', 'phir', 'se', 'malli', 'please', 'do', 'dijiye', 'dijie', 'de', 'karo', 'kar', 'kardo',
+  'cheyandi', 'cheyyandi', 'and', 'language', 'bhasha', 'bhasa', 'basha', 'bashalo', 'how', 'to', 'take', 'lena', 'hai', 'ela', 'vesukovalo', 'cheyi', 'ji', 'garu', 'andi']);
+function explainCommand(rest) {
+  const words = rest.split(' ').filter(Boolean);
+  if (!words.some((w) => EXPLAIN_VERB.has(w))) return null;
+  if (words.includes('read') && !words.some((w) => ['out', 'aloud', 'loud'].includes(w))) return null; // "read" alone is a read-back
+  if (!words.every((w) => EXPLAIN_VERB.has(w) || EXPLAIN_FILLER.has(w) || EXPLAIN_LANG[w])) return null;
+  const lang = words.map((w) => EXPLAIN_LANG[w]).find(Boolean);
+  return lang ? { lang } : {};
+}
+
 const WAKE_INTENTS = [
   { intent: 'off', roles: ['doctor', 'nurse', null], re: /^(?:(?:stop|stap) (?:listening|lisaning|lijaning)|(?:turn|switch) off hands ?free(?: mode)?|(?:hands|hainds|hyands) ?(?:free|phri)(?: mode)? (?:off|oph|aph|band karo|band|aapandi|apandi))$/ },
   { intent: 'next', roles: ['doctor'], re: /^(?:call (?:the )?)?(?:next|nekst|agla|agala|agle|aglaa)(?: (?:patient|pesent|mareez|mariz|marij|one|person|token))?(?: (?:ko )?(?:pilavandi|pilavu|piluvu|pilu|bulao|bulaiye|bulaao|bhejo|bhejiye|lao|laiye|randi|call karo))?$/ },
@@ -1371,6 +1414,8 @@ const WAKE_INTENTS = [
   { intent: 'printHandover', roles: ['nurse'], re: new RegExp(`^${NURSE_PRINT}(?: ${NURSE_VERB})?(?: (?:and|aur|then|phir|karke|karake|kar ke|chesi|mariyu|and then))? ${NURSE_HANDOVER}(?: ${NURSE_VERB})?$`) },
   // "hand over", "handed over", "patient ko de diya", "ichcheshanu": the prescription was given to the patient
   { intent: 'handover', roles: ['nurse'], re: new RegExp(`^(?:mark (?:it |as )?|it is |its )?${NURSE_HANDOVER}(?: ${NURSE_VERB})?$`) },
+  // With a language ("hindi mein samjhao", "telugu lo cheppandi") or the plain verbs; the broader English forms follow.
+  { intent: 'explain', roles: ['doctor', 'nurse'], re: { test: (rest) => Boolean(explainCommand(rest)) } },
   { intent: 'print', roles: ['nurse'], re: /^print(?: (?:next|nekst|the next one|next one|it|prescription|the prescription|next prescription|karo|kar do|cheyyandi|cheyi))?$/ },
   // "explain to the patient", "patient ko samjhao", "patient ki cheppandi": read the prescription to the patient
   { intent: 'explain', roles: ['doctor', 'nurse'], re: /^(?:explain(?: it| this| the prescription| the medicines?)?(?: to (?:the )?(?:patient|pesent))?|(?:read|tell|say)(?: it)?(?: out)? to (?:the )?(?:patient|pesent)|tell (?:the )?(?:patient|pesent)|(?:patient|pesent|mareez|mariz|marij|rogi)(?: ko)? (?:samjhao|samjhaiye|samjha do|samjhaao|samjhaye|batao|bataiye|bata do)|(?:patient|pesent|rogi)(?: ki| ku| gariki)? (?:cheppandi|chepandi|cheppu|chepu|vivarinchandi|vivarinchu|ardham cheppandi))$/ },
@@ -1409,7 +1454,27 @@ export function parseWake(text, { role = null, awake = false } = {}) {
   if (!rest) return m ? { intent: 'wake' } : null;
   const r = role === 'doctor' || role === 'nurse' ? role : null;
   const hit = WAKE_INTENTS.find((x) => x.roles.includes(r) && x.re.test(rest));
+  if (hit && hit.intent === 'explain') return { intent: 'explain', ...explainCommand(rest) };
   return hit ? { intent: hit.intent } : null;
+}
+
+/**
+ * The wake word followed by a command that belongs to the other desk ("ClinVox, next patient" said on the
+ * nurse desk): a short spoken hint, so it does not feel ignored. parseWake still returns null for these,
+ * and anything else after the wake word (room talk) gets no hint.
+ */
+export function wakeHint(text, { role = null, awake = false } = {}) {
+  const t = wakeText(text);
+  const m = t.match(WAKE_RE);
+  if ((!m && !awake) || (role !== 'doctor' && role !== 'nurse')) return null;
+  const rest = (m ? t.slice(m[0].length) : t).replace(WAKE_LEAD_FILLER_RE, '').replace(WAKE_TAIL_FILLER_RE, '').trim();
+  if (!rest) return null;
+  const other = role === 'doctor' ? 'nurse' : 'doctor';
+  const hit = WAKE_INTENTS.find((x) => x.roles.includes(other) && !x.roles.includes(role) && x.re.test(rest));
+  if (!hit) return null;
+  return role === 'nurse'
+    ? 'On the nurse desk, say: ClinVox, new patient. Or: ClinVox, print.'
+    : 'On the doctor desk, say: ClinVox, next patient. Or: ClinVox, walk in.';
 }
 
 // Phrases that end a hands-free dictation when they are the last thing said ("…review in 4 days. Done.").

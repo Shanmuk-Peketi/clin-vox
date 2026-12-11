@@ -2,7 +2,7 @@
 // Pure functions only (no DOM), so the same code runs in the browser, the server and the tests.
 // The formulary is a small prototype list of common Indian OPD medicines, not a drug database.
 
-import { maxDoseIssue, frequencyIssue, findAllergies, allergyConflict } from './limits.js';
+import { maxDoseIssue, frequencyIssue, findAllergies, allergyConflict, childContext, childDoseIssue } from './limits.js';
 import { romanizeIndic } from './translit.js';
 
 export const FORMULARY = [
@@ -487,6 +487,11 @@ export function validateRecord(record) {
   if (!str(p.name)) blocking.push({ field: 'patient.name', message: 'Patient name is missing', ask: 'What is the patient name?' });
   if (p.age == null || p.age === '') warnings.push({ field: 'patient.age', message: 'Age not given' });
   const meds = record.medications || [];
+  // A child gets weight-based dose checks (weight from the vitals, else the usual weight for age).
+  const child = childContext(p, record.findings);
+  if (child && child.estimated && child.age < 12 && meds.length) {
+    warnings.push({ field: 'findings', message: `Child's weight not recorded: dose checks use about ${child.weight} kg (usual for age). Weigh the child.` });
+  }
   // An empty prescription is never saved: it needs at least one medicine, or advice when the doctor
   // deliberately prescribes nothing (e.g. "rest and fluids, review in 2 days").
   if (!meds.length) {
@@ -514,7 +519,8 @@ export function validateRecord(record) {
     }
     if (str(m.frequency) && !FREQUENCIES.includes(str(m.frequency))) warnings.push({ field: `med.${i}.frequency`, medIndex: i, message: `${name}: '${str(m.frequency)}' is not a usual frequency: check it` });
     if (m.unitAssumed && m.unit) warnings.push({ field: `med.${i}.unit`, medIndex: i, message: `${name}: unit not spoken, assumed ${m.unit}` });
-    if (entry && needsStrength && m.strength != null && m.unit && entry.strengths.length) {
+    // A child's dose is worked out per kg, so it is rarely one of the adult tablet strengths.
+    if (entry && needsStrength && m.strength != null && m.unit && entry.strengths.length && !(child && child.age < 12)) {
       const v = toEntryUnit(Number(m.strength), m.unit, entry.unit);
       if (v != null && !entry.strengths.includes(v)) {
         warnings.push({ field: `med.${i}.strength`, medIndex: i, message: `${name} ${m.strength} ${m.unit} is unusual (common: ${entry.strengths.join(', ')} ${entry.unit})` });
@@ -575,6 +581,8 @@ export function validateRecord(record) {
       const over = maxDoseIssue(m, entry.name);
       if (over) confirm({ field: `med.${i}.strength`, medIndex: i, key: ackKey('maxdose', i, m.drug), ...over });
     }
+    const kid = entry && child ? childDoseIssue(m, entry.name, child) : null;
+    if (kid) confirm({ field: kid.suggest ? `med.${i}.strength` : drugField, medIndex: i, key: ackKey('child', i, m.drug), ...kid });
     const freq = entry ? frequencyIssue(m, entry.name) : null;
     if (freq) confirm({ field: `med.${i}.frequency`, medIndex: i, key: ackKey('freq', i, m.drug), ...freq });
     // A duration that is implausibly long, or the same number as the strength ("Dolo 650 ... 650 days"),
