@@ -43,6 +43,8 @@ const DIGIT_WORDS = {
 const DIGIT_WORD = `(?:\\d|${Object.keys(DIGIT_WORDS).join('|')})`; // Hindi script comes back half digits, half words
 const PHONE_WORDS_RE = new RegExp(`\\b((?:phone|mobile|contact|cell)(?:\\s+(?:number|no|nambar|nembar))?(?:\\s+(?:is|hai))?\\s*:?\\s+)(${DIGIT_WORD}(?:[\\s,-]+${DIGIT_WORD}){9})\\b`, 'gi');
 
+const LONE_PHONE_RE = new RegExp(`(?<![\\w-])\\s*${DIGIT_WORD}(?:[\\s,.-]+${DIGIT_WORD}){9}(?![\\w-]|[\\s,.-]+${DIGIT_WORD}\\b)`, 'gi');
+
 // Dosing patterns read out digit by digit: "one zero one" = 1-0-1 (not 1+0+1 = 2).
 const SPELLED_DOSE = { zero: '0', one: '1', two: '2', half: '½' };
 const SPELLED_PATTERN_RE = /(?<![\w-]|\b(?:zero|one|two|three|four|five|six|seven|eight|nine|half)[\s-]+)\b(zero|one|two|half)[\s-]+(zero|one|two|half)[\s-]+(zero|one|two|half)\b(?![\s-]+(?:zero|one|two|three|four|five|six|seven|eight|nine|half)\b)/gi;
@@ -74,6 +76,29 @@ export function unitToDays(u) {
   return 1;
 }
 
+// Numbers read out digit by digit, as Indian doctors often do: "six five zero mg" = 650 (not 6+5+0 = 11),
+// "five zero zero" = 500, "one zero zero zero" = 1000, "five double zero" = 500. Joined when a strength unit
+// follows, or when three or more digits are said and one is above 2 (dosing patterns "1-0-1" use only 0, 1, 2).
+const ONE_DIGIT = { zero: '0', oh: '0', one: '1', two: '2', three: '3', four: '4', five: '5', six: '6', seven: '7', eight: '8', nine: '9' };
+const ONE_DIGIT_WORD = Object.keys(ONE_DIGIT).join('|');
+const DIGIT_SEQ_RE = new RegExp(`(?<![\\w-])((?:${ONE_DIGIT_WORD})(?:[\\s-]+(?:${ONE_DIGIT_WORD})){1,7})(?![\\w-])(?=(\\s*(?:mg|mcg|ml|milligrams?|micrograms?|iu|units?|g|gm|grams?)\\b)?)`, 'gi');
+function joinDigitWords(t) {
+  t = t.replace(new RegExp(`\\b(double|triple)\\s+(${ONE_DIGIT_WORD})\\b`, 'gi'), (m, k, d) => Array(/^double$/i.test(k) ? 2 : 3).fill(d).join(' '));
+  return t.replace(DIGIT_SEQ_RE, (m, seq, unit, at, all) => {
+    const words = seq.split(/[\s-]+/);
+    // "six five zero three times a day": the last number goes with "times" / "days", not with the strength.
+    const keepLast = !unit && words.length > 2 && /^\s+(?:times?|x|baar|bar|sarlu|days?|weeks?|months?|years?|tablets?|tabs?|capsules?|caps?|doses?|hours?|hourly|din|rojulu)\b/i.test(all.slice(at + m.length));
+    let head = keepLast ? words.slice(0, -1) : words;
+    let tail = keepLast ? [words[words.length - 1]] : [];
+    // "five zero zero one zero one": 500, then the dosing pattern 1-0-1.
+    if (!unit && !keepLast && head.length >= 5 && head.slice(-3).every((w) => /^(?:zero|oh|one|two)$/i.test(w))) { tail = head.slice(-3); head = head.slice(0, -3); }
+    const ds = head.map((w) => ONE_DIGIT[w.toLowerCase()]);
+    if (ds[0] === '0' || ds.length > 5) return m; // "oh one", or too long to be a strength: leave it
+    if (unit || (ds.length >= 3 && ds.some((d) => Number(d) > 2))) return ds.join('') + (tail.length ? ` ${tail.join(' ')}` : '');
+    return m;
+  });
+}
+
 function wordsToNumber(phrase) {
   const words = phrase.toLowerCase().split(/[\s-]+/).filter((w) => w && w !== 'and');
   // Doses are often read colloquially: "six fifty" = 650, "two fifty" = 250.
@@ -91,10 +116,23 @@ function wordsToNumber(phrase) {
   return total + current;
 }
 
+// Speech recognition sometimes splits a long drug name in two, more so with an Indian accent:
+// "para cetamol", "azithro mycin", "met formin", "panto prazole". Two words that join into a drug name
+// in the list (exactly) are joined. Built on first use (clinical.js and this module import each other).
+let joinableNames = null;
+function joinSplitDrugNames(t) {
+  if (!joinableNames) {
+    joinableNames = new Set();
+    for (const f of FORMULARY) for (const n of [f.name, ...f.aliases]) { const w = n.toLowerCase(); if (/^[a-z]{7,}$/.test(w)) joinableNames.add(w); }
+  }
+  return t.replace(/\b([a-z]{2,})\s+([a-z]{3,})\b/gi, (m, a, b) => (joinableNames.has((a + b).toLowerCase()) && !joinableNames.has(b.toLowerCase()) ? a + b : m));
+}
+
 export function normalizeText(input) {
   let t = ` ${romanizeIndic(String(input || ''))} `;
   t = t.replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/ /g, ' ').replace(/×/g, ' x ');
   t = t.replace(/[‐-―−]/g, '-');
+  t = joinSplitDrugNames(t);
   // Thousands separators written by speech recognition ("60,000 units", "1,000 mg", Indian "1,00,000"):
   // one number, not "60" followed by "000". Only digit groups with no space after the comma are joined,
   // so a spoken list such as "500, 650" stays two numbers.
@@ -102,12 +140,24 @@ export function normalizeText(input) {
   t = t.replace(/(?<![\d,.])(\d{1,3})((?:,\d{3})+)(?![\d,])/g, (m, a, b) => a + b.replace(/,/g, ''));
   t = t.replace(/\b(?:(?:a|one)\s+)?fortnight\b/gi, '2 weeks');
   t = t.replace(/\bsaar(lu|le|la)\b/gi, 'sar$1'); // Telugu "rendu saarlu" = sarlu (times)
+  // Indian English as speech recognition hears it: "tree times", "fife days".
+  t = t.replace(/\btree\b(?=\s+(?:times?|days?|weeks?|months?|tablets?|tabs?|capsules?|doses?)\b)/gi, 'three');
+  t = t.replace(/\bfife\b(?=\s+(?:times?|days?|weeks?|months?|tablets?|tabs?|capsules?|doses?|mg|ml)\b)/gi, 'five');
+  t = t.replace(/\bfe+\s+male\b/gi, 'female'); // "fe male" is female, not male
+  t = joinDigitWords(t);
   t = t.replace(SPELLED_PATTERN_RE, (m, a, b, c) => [a, b, c].map((w) => SPELLED_DOSE[w.toLowerCase()]).join('-'));
   t = t.replace(PHONE_WORDS_RE, (m, lead, digits) => lead + digits.toLowerCase().split(/[\s,-]+/).map((w) => DIGIT_WORDS[w] ?? w).join(''));
+  // A mobile number read digit by digit without "phone" before it ("Ravi 35 male nine eight seven ..."):
+  // exactly ten digits, one at a time, the first 6-9 as every Indian mobile number starts. Ten in a row is
+  // never a dose or a duration.
+  t = t.replace(LONE_PHONE_RE, (m) => {
+    const ds = m.toLowerCase().split(/[\s,.-]+/).filter(Boolean).map((w) => DIGIT_WORDS[w] ?? w);
+    return /^[6-9]\d{9}$/.test(ds.join('')) ? ` ${ds.join('')}` : m;
+  });
   t = t.replace(EN_NUMBER_RE, (m) => String(wordsToNumber(m)));
   // Phone digits said in groups ("98 76 54 32 10", "9 8 7 6 5 4 3 2 1 0"): one 10-digit number.
-  t = t.replace(/\b(phone|mobile|contact|cell)((?:\s+(?:number|no|nambar|nembar))?(?:\s+(?:is|hai))?\s*:?\s*)((?:\+?91[\s-]*)?(?:\d[\s-]*){9}\d)(?![\d])/gi,
-    (m, k, mid, d) => k + mid + d.replace(/[\s-]/g, '').replace(/^\+?91(?=\d{10}$)/, ''));
+  t = t.replace(/\b(phone|mobile|contact|cell)((?:\s+(?:number|no|nambar|nembar))?(?:\s+(?:is|hai))?\s*:?\s*)((?:\+?91[\s-]*)?(?:\d[\s,.-]*){9}\d)(?![\d])/gi,
+    (m, k, mid, d) => k + mid + d.replace(/[\s,.-]/g, '').replace(/^\+?91(?=\d{10}$)/, ''));
   // "one and a half days", "2 and a half years", Hindi "dedh" (1.5) and "dhai" (2.5) before a unit.
   t = t.replace(/\b(\d+)\s+and\s+a\s+half\b/gi, (m, n) => `${n}.5`);
   t = t.replace(/\b(dedh|dhai|adhai|dhaai|dhed)\s+(?=[a-z])/gi, (m, w) => (/^(?:dedh|dhed)$/i.test(w) ? '1.5 ' : '2.5 '));
@@ -131,11 +181,11 @@ export function normalizeText(input) {
 const FREQ_RULES = [
   { re: /\b(?:after every (?:episode|loose (?:motion|stool)|vomit(?:ing)?|stool)|har (?:baar|dast|ulti) ke baad)\b/i, out: { frequency: 'after every episode', asNeeded: true } },
   { re: /\b(?:once (?:a|per) week|once in an? week|once weekly|weekly|hafte mein ek baar|hafte mein 1 baar|1 hafte mein 1 baar|vaaraniki okasari)\b/i, out: { frequency: 'once weekly' } },
-  { re: /\b(?:sos|s\.o\.s|esaoes|esoes|prn|as needed|as required|when needed|if needed|when required|if required|whenever needed|zaroorat (?:ho )?(?:to|par)|zarurat (?:ho )?(?:to|par)|avasaram (?:aite|ayite)|avasaramaite)\b/i, out: { asNeeded: true } },
+  { re: /\b(?:sos|s\.o\.s|esaoes|esoes|prn|as needed|as required|when needed|if needed|when required|if required|whenever needed|zaroorat (?:ho )?(?:to|par)|zarurat (?:ho )?(?:to|par)|avasaram (?:aite|ayite)|avasaramaite|(?:when|if) (?:there is |he has |she has |having )?(?:fever|pain|headache)|(?:bukhar|bukhaar|dard|jwaram|noppi) (?:ho to|ho tab|aaye to|aane par|vaste|unte|vasthe))\b/i, out: { asNeeded: true } },
   { re: /\b(?:qid|q\.i\.d|qds|four times(?: a| per)? day|four times daily|4 times(?: a| per)? day|4 times daily|4 (?:baar|bar|sarlu|sarle|sarla)|every 6 hours|6 hourly|q6h)\b/i, out: { frequency: 'four times daily' } },
   { re: /\b(?:every 8 hours|8 hourly|q8h|tds|t\.d\.s|tid|t\.i\.d|thrice(?: a day| daily)?|three times(?: a| per)? day|three times daily|3 times(?: a| per)? day|3 times daily|3 (?:baar|bar|sarlu|sarle|sarla)|subah[\s,-]+(?:(?:aur|and)\s+)?dopahar[\s,-]+(?:(?:aur|and)\s+)?(?:shaam|sham|raat)|morning,? afternoon,? (?:and )?(?:night|evening)|udayam[\s,-]+madhyahnam[\s,-]+(?:mariyu\s+)?(?:raatri|ratri|sayantram))\b/i, out: { frequency: 'three times daily' } },
   { re: /\b(?:every 12 hours|12 hourly|q12h|bd|b\.d|bid|b\.i\.d|twice(?: a day| daily)?|two times(?: a| per)? day|2 times(?: a| per)? day|2 times daily|2 (?:baar|bar|sarlu|sarle|sarla)|morning and (?:night|evening)|subah[\s,-]+(?:(?:aur|and|or)\s+)?(?:shaam|sham|raat)|(?:udayam|podduna)[\s,-]+(?:(?:mariyu|and)\s+)?(?:sayantram|saayantram|raatri|ratri))\b/i, out: { frequency: 'twice daily' } },
-  { re: /\b(?:hs|h\.s|at bed ?time|bed ?time|at night|raat ko|raatri|once at night)\b/i, out: { frequency: 'at bedtime' } },
+  { re: /\b(?:hs|h\.s|at bed ?time|bed ?time|at night|raat ko|raatri|rathri|rathiri|ratri|ratri ki|raatriki|once at night)\b/i, out: { frequency: 'at bedtime' } },
   { re: /\b(?:every 24 hours|24 hourly|q24h|od|o\.d|once(?: a| per)? day|once daily|daily once|one time(?: a| per)? day|1 (?:baar|bar|sarlu)|roju okasari|okasari|once|daily)\b/i, out: { frequency: 'once daily' } },
   { re: /\b(?:stat|immediately)\b/i, out: { frequency: 'once (stat)' } },
 ];
@@ -674,14 +724,19 @@ const AGE_PREFIX_RE = /\baged?\s*(?:is|:)?\s*(\d{1,3})\b/i;
 const MONTH_AGE = '(\\d{1,2})\\s*(?:months?|mahine|mahina|nelalu|nela|nelala)';
 const AGE_MONTHS_RE = new RegExp(`\\b(?:aged?|umar|umr|umra|vayasu|aayu)\\s*(?:is|:)?\\s*${MONTH_AGE}\\b|\\b${MONTH_AGE}\\s*(?:old|ka|ki|ke|baby|bachcha|bacha|bachchi|papa|baabu|babu)\\b`, 'i');
 // Right after "6 months" these mean it is the age: "6 months male", "6 months old", "6 mahine ka bachcha".
-const AGE_WORD_AFTER = /^(?:male|female|boy|girl|baby|old|ka|ki|ke|purush|mahila|ladka|ladki|bachcha|bacha|bachchi|papa|babu|baabu|abbayi|ammayi|aada|maga|magavadu|m|f)$/i;
+const AGE_WORD_AFTER = /^(?:male|female|mail|femail|gents|ladies|boy|girl|baby|old|ka|ki|ke|purush|mahila|ladka|ladki|bachcha|bacha|bachchi|papa|babu|baabu|abbayi|ammayi|aada|maga|magavadu|m|f)$/i;
 const monthsToYears = (m) => Math.round((Number(m) / 12) * 100) / 100;
-const SEX_WORDS = /\b(?:male|female|man|woman|lady|boy|girl|purush|mahila|aurat|ladka|ladki|abbayi|ammayi|aada|aadadi|aadavaru|magavaru|magavadu|maga)\b/gi;
+const SEX_WORDS = /\b(?:male|female|femail|feemale|mail|meyil|meil|man|woman|lady|ladies|lediz|ledis|gents|gent|boy|girl|purush|mahila|aurat|ladka|ladki|abbayi|ammayi|aada|aadadi|aadavaru|adavaru|aadavaaru|magavaru|magavadu|maga)\b/gi;
 const NOT_A_NAME = /^(?:and|temp|temperature|weight|wt|pulse|spo2|oxygen|height|mobile|phone|contact|advice|advise|diagnosis|dx|drink|note|notes|vitals|aur|with|has|having|complains|c\/o|age|aged|years?|male|female|the|a|an|for|since|of|prescribe|start|give|review|patient|sugar|bp|levels?|no|yes|ok|hai|ka|ki|ke|peru|naam)$/i;
 
 function detectSex(text) {
-  if (/\b(?:female|woman|lady|girl|mahila|aurat|ladki|ammayi|aada|aadadi|aadavaru)\b/i.test(text)) return 'Female';
-  if (/\b(?:male|man|boy|purush|ladka|abbayi|magavaru|magavadu|maga)\b/i.test(text)) return 'Male';
+  // Also as speech recognition writes an Indian accent: "femail", "mail", "ladies", "gents", Telugu "meyil".
+  if (/\b(?:female|femail|feemale|woman|lady|ladies|lediz|ledis|girl|mahila|aurat|ladki|ammayi|aada|aadadi|aadavaru|adavaru|aadavaaru)\b/i.test(text)) return 'Female';
+  if (/\b(?:male|mail|meyil|meil|man|gents|gent|boy|purush|ladka|abbayi|magavaru|magavadu|maga)\b/i.test(text)) return 'Male';
+  // Hindi script for "male" spoken with an accent comes back as "मैं" / "मेन" (main, men): only taken right
+  // after an age and before the end of the clause ("35 saal main", "35 saal men, bukhar"), since "main" is
+  // also "I" ("main thik hun").
+  if (/\b\d{1,3}\s*(?:saal|sal|years?|yrs?|varsham|samvatsaralu|ella|endlu)\s+(?:main|men|mel)\s*(?:$|[,.;।]|\s+(?:hai|he|patient|mobile|phone|number|bp|weight|temperature|temp|pulse|sugar|bukhar|bukhaar|fever|pet|sar|khansi|ulti|dard|aur|and)\b)/i.test(text)) return 'Male';
   const m = text.match(/\b\d{1,3}\s*(?:years?|yrs?|y)?\s*[/,]?\s*(m|f)\b/i);
   if (m) return m[1].toLowerCase() === 'm' ? 'Male' : 'Female';
   return '';
@@ -1133,14 +1188,14 @@ const CMD_OBJ = '(?:it|this|that|the prescription|this prescription|prescription
 const CMD_DESK = '(?:the\\s+)?(?:nurse desk|nurse|nars|doctor|daktar|doktar|desk|reception|counter)(?:\\s+(?:garu|gaaru|gari|gaari|sahab|saab|sahib|ji))?';
 const CMD_SEND_VERB = '(?:send|bhejo|bhej do|bhejdo|bhejiye|bhejein|panpandi|pampandi|panpu|pampu|pampinchandi|panpinchandi)';
 const CMD_AND = '\\s+(?:and|aur|&|then)\\s+';
-const SAVE_PHRASE = `(?:save|confirm|confirmed)(?:\\s+${CMD_OBJ})?(?:\\s+${CMD_SUFFIX})?`;
+const SAVE_PHRASE = `(?:save|seve|saev|sev|sef|safe|confirm|conform|confirmed)(?:\\s+${CMD_OBJ})?(?:\\s+${CMD_SUFFIX})?`;
 const SEND_PHRASE = `(?:${CMD_SEND_VERB}(?:\\s+${CMD_OBJ})?(?:\\s+(?:back\\s+)?(?:to|ko)\\s+${CMD_DESK})?|${CMD_DESK}\\s+(?:ko|ki|ku|ke paas|ke pas|ke paash|paas|pas|kosam|daggaraku|daggarku|daggarki|daggaraki|daggaraki|degaraku|degarki|degaraki|dagaraku|dagarki|daggara|dagara|vaddaku)\\s+${CMD_SEND_VERB})(?:\\s+${CMD_SUFFIX})?`;
 const wholeUtterance = (core) => new RegExp(`^(?:${CMD_FILLER}\\s+)*(?:${core})(?:\\s+${CMD_FILLER})*$`);
 const CONFIRM_RE = wholeUtterance(`${SAVE_PHRASE}(?:${CMD_AND}(?:${SEND_PHRASE}|${SAVE_PHRASE}))?|${SEND_PHRASE}`);
 const PRINT_RE = wholeUtterance(`(?:(?:${SAVE_PHRASE}|${SEND_PHRASE})${CMD_AND})?print(?:\\s+${CMD_OBJ})?(?:\\s+${CMD_SUFFIX})?(?:${CMD_AND}(?:${SAVE_PHRASE}|${SEND_PHRASE}))?`);
 const NOT_CONFIRM_RE = /\b(?:don'?t|do not|not|never|mat|na|nahi|nahin)\s+(?:\w+\s+)?(?:confirm|save|send|print)\b|\b(?:confirm|save|send|print)\w*\s+(?:\w+\s+)?(?:mat|nahi|nahin|vaddu|kaadu|cheyyaku|cheyyakandi)\b|\b(?:confirm|save|send|print)\w*\s+na\s+(?:karo|karein|karen|kijiye|kar|karna)\b/;
 // A short "yes" to a warning the app asked the doctor to confirm.
-const ACK_WORD = "(?:yes|yeah|haan|han|haa|avunu|avnu|avunandi|correct|that'?s correct|that is correct|correct hai|theek hai|thik hai|theek he|thik he|sahi hai|sahi he|haan ji|han ji|ha ji|ji haan|ji han|ji ha)";
+const ACK_WORD = "(?:yes|yas|yess|yeah|haan|han|haa|avunu|avnu|avunandi|correct|that'?s correct|that is correct|correct hai|theek hai|thik hai|theek he|thik he|sahi hai|sahi he|haan ji|han ji|ha ji|ji haan|ji han|ji ha)";
 const USE_SUGGESTED_RE = /^(?:(?:ok|okay)\s+)?(?:(?:use|take|give|apply|make it|change to|put)\s+(?:the\s+)?)?(?:suggested|recommended|safe|child|children's|childs|paediatric|pediatric|bachche ki|pillala)\s+(?:dose|dosage|dose wala|matra)(?:\s+(?:please|lagao|lagaiye|rakho|rakhiye|do|dijiye|karo|kar do|pettandi|pettu|ivvandi|vaadandi|vadandi))?$/;
 const ACK_RE = new RegExp(`^(?:(?:ok|okay|oke)\\s+)?${ACK_WORD}(?:\\s+(?:${ACK_WORD}|ji|sir|madam|doctor|please))*$`);
 const DISCARD_WORD = '(?:it|this|that|all|everything|the|whole|entire|thing|prescription|record|draft|visit|consultation|intake|entry|changes|form|ye|yeh|sab|idi|antha|anta|mottam|motham)';
@@ -1263,7 +1318,7 @@ export function parseCommand(rawText, record) {
     if (r) return r;
   }
   if (DISCARD_RE.test(bare) || (/\bdiscard\b/.test(t) && !findMedicationMentions(t).length)) return { type: 'discard' };
-  if (/\b(?:read(?: it)? back|read again|repeat|phir se|malli)\b/.test(t)) return { type: 'readback' };
+  if (/\b(?:(?:read|reed|red)(?: it)? back|read again|repeat|phir se|malli)\b/.test(t)) return { type: 'readback' };
 
   // "add medicine", "add one more medicine", "dawai add karo": no medicine named yet, so ask for it.
   if (/^(?:(?:please|ok|okay|and|also|then)\s+)*(?:(?:also\s+)?(?:add|give|prescribe)|new|another|(?:1|one) more)(?:\s+(?:1 more|one more|another|a|an|the|new|other|tablet|tablets|tab|capsule|cap|syrup|medicine|medicines|medication|drug|dawai|dawa|davai|mandu|mandulu|karo|kar do|kijiye|cheyyi|cheyyandi|cheyandi|please))*$/.test(t)
@@ -1379,7 +1434,8 @@ export function parseCommand(rawText, record) {
 // "ClinVox" and the ways speech recognition tends to hear it: "clin vox", "clinvoks", "klinvox", "clean vox",
 // "clinic vox", "clean box", "clinbox", and the romanized Devanagari / Telugu forms ("klinavoks", "klinvaks").
 // Chrome also hears it as "Clinton box", "clint fox", "clean fox", "clean books", "Glenn vox" and "Kleenex".
-const WAKE_WORD = '(?:(?:c|k|g)l(?:i|ee|ea|e)nn?(?:ic|a|i|ton|t)?\\s?(?:v|b|f)(?:o|a|aa|oo)(?:x|ks|cks|cs|kes|xes)|kleenex|klenex|cleanex|kleenx)';
+// Indian speakers often say v as w ("clin wox", "clean works", "clean walks") and add a vowel ("kilinvox").
+const WAKE_WORD = '(?:(?:c|k|g)(?:i|a)?l(?:i|ee|ea|e)nn?(?:ic|a|i|ton|t)?\\s?(?:v|b|f|w)(?:o|a|aa|oo)(?:x|ks|cks|cs|kes|xes|rks|lks|rx|s)|kleenex|klenex|cleanex|kleenx)';
 const WAKE_RE = new RegExp(`^(?:(?:hey|hi|hello|ok|okay)\\s+)?${WAKE_WORD}(?![a-z])\\s*`);
 const WAKE_LEAD_FILLER_RE = /^(?:please|pls|plz|kindly|ok|okay|ji)(?:\s+|$)/;
 const WAKE_TAIL_FILLER_RE = /(?:^|\s+)(?:please|pls|plz|ji|now|sir|madam|thanks|thank you|garu|andi)$/;
@@ -1407,7 +1463,7 @@ function explainCommand(rest) {
 
 const WAKE_INTENTS = [
   { intent: 'off', roles: ['doctor', 'nurse', null], re: /^(?:(?:stop|stap) (?:listening|lisaning|lijaning)|(?:turn|switch) off hands ?free(?: mode)?|(?:hands|hainds|hyands) ?(?:free|phri)(?: mode)? (?:off|oph|aph|band karo|band|aapandi|apandi))$/ },
-  { intent: 'next', roles: ['doctor'], re: /^(?:call (?:the )?)?(?:next|nekst|agla|agala|agle|aglaa)(?: (?:patient|pesent|mareez|mariz|marij|one|person|token))?(?: (?:ko )?(?:pilavandi|pilavu|piluvu|pilu|bulao|bulaiye|bulaao|bhejo|bhejiye|lao|laiye|randi|call karo))?$/ },
+  { intent: 'next', roles: ['doctor'], re: /^(?:call (?:the )?)?(?:next|nekst|neks|nexs|naxt|agla|agala|agle|aglaa)(?: (?:patient|patients|pesent|pashent|mareez|mariz|marij|one|person|token))?(?: (?:ko )?(?:pilavandi|pilavu|piluvu|pilu|bulao|bulaiye|bulaao|bhejo|bhejiye|lao|laiye|randi|call karo))?$/ },
   { intent: 'walkin', roles: ['doctor'], re: new RegExp(`^(?:${NEW_WORD} (?:patient|consultation|consult|walk ?in)|(?:walk ?in|vok in|vak in)(?: patient| consultation)?|start (?:a )?new consultation)$`) },
   { intent: 'intake', roles: ['nurse'], re: new RegExp(`^${NEW_WORD} (?:patient(?: intake)?|intake|registration|entry)$`) },
   // "print and hand over", "print karo aur hand over karo", "print karke de do", "print chesi ivvandi / hand over cheyandi"

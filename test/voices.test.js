@@ -157,3 +157,68 @@ test('nurse "send to doctor" in Telugu and Hindi, as Chrome writes it, sends; ne
     assert.notEqual(parseCommand(c, rec).type, 'confirm', c);
   }
 });
+
+// ---------- Indian accents, as speech recognition writes them ----------
+import { normalizeText as norm } from '../public/js/parser.js';
+
+test('strengths said digit by digit: "six five zero" is 650, never 6+5+0 = 11', () => {
+  const med = (t) => parseTranscript(t).medications[0];
+  assert.equal(med('Paracetamol six five zero mg three times a day for three days').strength, 650);
+  assert.equal(med('Azithromycin five zero zero mg once daily for 3 days').strength, 500);
+  assert.equal(med('Paracetamol one zero zero zero mg SOS').strength, 1000);
+  assert.equal(med('Amoxicillin five double zero mg TDS for 5 days').strength, 500);
+  assert.equal(med('Vitamin D3 six zero zero zero zero IU once a week for 8 weeks').strength, 60000);
+  const p = med('paracetamol six five zero three times a day for three days'); // "three" goes with "times"
+  assert.deepEqual([p.strength, p.frequency, p.durationDays], [650, 'three times daily', 3]);
+  const m = med('Metformin five zero zero one zero one continue'); // 500, then the pattern 1-0-1
+  assert.deepEqual([m.strength, m.frequency], [500, 'twice daily']);
+  assert.equal(norm('one zero one'), '1-0-1'); // dosing patterns unchanged
+});
+
+test('Indian-accent spellings: "tree times", "fife days", split drug names', () => {
+  const med = (t) => parseTranscript(t).medications;
+  assert.deepEqual(med('Paracetamol 650 mg tree times a day for tree days').map((x) => [x.frequency, x.durationDays]), [['three times daily', 3]]);
+  assert.equal(med('Azithromycin 500 mg once daily for fife days')[0].durationDays, 5);
+  for (const [said, drug] of [['Para cetamol 650 mg', 'Paracetamol'], ['Azithro mycin 500 mg', 'Azithromycin'], ['Met formin 500 mg', 'Metformin'], ['Panto prazole 40 mg', 'Pantoprazole']]) {
+    const m = med(`${said} once daily for 5 days`);
+    assert.deepEqual(m.map((x) => x.drug), [drug], said);
+  }
+  assert.deepEqual(med('ऐड पैन डी रोज़ एक बार पांच दिन').map((x) => x.drug), ['Pantoprazole + Domperidone']);
+  assert.equal(med('cetirizine 10 mg rathri 5 rojulu')[0].frequency, 'at bedtime');
+  assert.equal(med('dolo 650 when fever')[0].asNeeded, true);
+  assert.equal(med('Crocin 650 bukhar ho to')[0].asNeeded, true);
+});
+
+test('intake: sex, age and phone as an Indian accent is written', () => {
+  const pt = (t) => parseTranscript(t, { expectName: true }).patient;
+  for (const [t, sex] of [['Ravi 35 years mail', 'Male'], ['Sunita 30 years femail', 'Female'], ['Sunita 30 years fe male', 'Female'],
+    ['Ravi 35 years gents', 'Male'], ['Sunita 30 years ladies', 'Female'], ['सुनीता 30 साल लेडीज़', 'Female'], ['రవి 35 సంవత్సరాలు మెయిల్', 'Male'], ['లక్ష్మి 58 సంవత్సరాలు ఆడవారు', 'Female']]) {
+    assert.equal(pt(t).sex, sex, t);
+  }
+  for (const t of ['mobile number is 98765, 43210', 'phone number 98765. 43210', 'mobile number 9.876543210', 'mobile number double nine eight seven six five four three two one']) {
+    assert.match(pt(`Ravi 35 male ${t}`).phone, /^9\d{9}$/, t);
+  }
+  assert.equal(pt('Ravi 35 years after meal fever').sex, '', '"meal" is not "male"');
+});
+
+test('wake word and commands as an Indian accent is written', () => {
+  for (const w of ['clin wox next patient', 'clean works next patient', 'clean walks next patient', 'klinwaks next patient', 'kilinvox next patient', 'clinvox next patients', 'clinvox naxt patient']) {
+    assert.deepEqual(pw(w, { role: 'doctor' }), { intent: 'next' }, w);
+  }
+  const rec = { patient: {}, complaints: [], findings: [], diagnosis: '', medications: [{ drug: 'Amoxicillin', strength: 500, unit: 'mg', frequency: 'three times daily', durationDays: null }], advice: [], acknowledged: [] };
+  for (const [c, type] of [['sef', 'confirm'], ['seve', 'confirm'], ['conform', 'confirm'], ['yas', 'acknowledge'], ['reed back', 'readback'], ['fife days', 'setDuration']]) {
+    assert.equal(pc(c, rec).type, type, c);
+  }
+});
+
+test('mobile number read digit by digit with no "phone" before it; Hindi "मैं/मेन" for male only right after the age', () => {
+  const pt = (t) => parseTranscript(t, { expectName: true }).patient;
+  for (const t of ['Ravi 35 male nine eight seven six five four three two one zero', 'Ravi 35 male 9 8 7 6 5 4 3 2 1 0',
+    'रवि 35 साल पुरुष नौ आठ सात छह पांच चार तीन दो एक शून्य', 'రవి 35 మగ తొమ్మిది ఎనిమిది ఏడు ఆరు ఐదు నాలుగు మూడు రెండు ఒకటి సున్నా']) {
+    assert.equal(pt(t).phone, '9876543210', t);
+  }
+  assert.equal(pt('Ravi 35 male one two three four five six seven eight nine zero').phone, '', 'not a mobile number (starts with 1)');
+  assert.equal(pt('रवि 35 साल मैं').sex, 'Male');
+  assert.equal(pt('रवि 35 साल मेन, बुखार दो दिन से').sex, 'Male');
+  for (const t of ['रवि 35 साल मैं ठीक हूं', 'मैं रवि हूं 35 साल', 'रवि 35 साल में पहली बार']) assert.equal(pt(t).sex, '', t);
+});

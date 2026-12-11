@@ -44,7 +44,7 @@ export const FORMULARY = [
   { name: 'Linagliptin', aliases: ['linagliptin', 'linamac'], strengths: [5], unit: 'mg' },
   // Fixed-dose combinations: the brand names one product with two drugs, so it must never be saved as
   // just one of them ("Pan D" is not Pantoprazole). The strength is the first drug's, as doctors say it ("Pan D 40").
-  { name: 'Pantoprazole + Domperidone', aliases: ['pan d', 'pan-d', 'pantop d', 'pantop-d', 'pantoprazole domperidone', 'pantoprazole with domperidone', 'pantoprazole plus domperidone'], strengths: [40], unit: 'mg' },
+  { name: 'Pantoprazole + Domperidone', aliases: ['pan d', 'pan-d', 'pan di', 'pain di', 'paan di', 'pantop d', 'pantop-d', 'pantoprazole domperidone', 'pantoprazole with domperidone', 'pantoprazole plus domperidone'], strengths: [40], unit: 'mg' },
   { name: 'Pantoprazole + Domperidone SR', aliases: ['pan dsr', 'pan-dsr', 'pan d sr', 'pantop dsr', 'pantop-dsr'], strengths: [40], unit: 'mg' },
   { name: 'Montelukast + Levocetirizine', aliases: ['montair lc', 'montair-lc', 'montek lc', 'montek-lc', 'montelukast lc', 'levocet m', 'levocet-m', 'montelukast levocetirizine', 'montelukast with levocetirizine', 'montelukast plus levocetirizine'], strengths: [4, 10], unit: 'mg' },
   { name: 'Ibuprofen + Paracetamol', aliases: ['combiflam', 'ibuprofen paracetamol', 'ibuprofen with paracetamol', 'ibuprofen plus paracetamol'], strengths: [400], unit: 'mg' },

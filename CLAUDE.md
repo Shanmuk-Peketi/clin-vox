@@ -12,7 +12,7 @@ ClinVox is a hackathon prototype built for the Scaler × Wispr Flow hackathon "I
 node server.js                         # run locally on :3000 (Node 18+, no npm install; there are no dependencies)
 PORT=3999 DATA_DIR=/tmp/cv node server.js   # spare port + throwaway clinic data
 docker compose up --build              # same, containerised
-npm test                               # node --test: runs test/*.test.js (205 tests; server tests spawn server.js with PORT=0)
+npm test                               # node --test: runs test/*.test.js (222 tests; server tests spawn server.js with PORT=0)
 npm run tester:scripts                 # regenerate public/js/tester-scripts.js from eval/cases.json (a test fails if it is stale)
 npm run tester:import -- results.txt   # tester results (WhatsApp text or files) -> eval/real-speech.json + two CSVs, then: npm run eval -- --file eval/real-speech.json
 npm run eval                           # eval/run.mjs: parser + safety-gate scores on eval/cases.json (--strict, --group, --verbose, --file eval/heldout.json)
