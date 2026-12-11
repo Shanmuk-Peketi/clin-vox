@@ -15,6 +15,8 @@ export const DEFAULT_SETTINGS = {
   allowCloudSpeech: true,
   // Hands-free mode: "ClinVox, next patient" starts a dictation, "done" ends it (see app.js).
   handsFree: false,
+  // Wispr Flow as the speech engine: Flow types into the boxes, "done" at the end structures the dictation.
+  flowMode: false,
 };
 
 function read(key, fallback) {

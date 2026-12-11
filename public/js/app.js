@@ -909,6 +909,8 @@ function renderCapture() {
         </label>
         <button id="btn-mic" class="mic" type="button" aria-pressed="false" aria-label="Start dictation" ${sr ? '' : 'disabled'}>${MIC_ICON}</button>
         <p id="mic-status" class="mic-status">${sr ? 'Tap the mic, or hold <kbd>Space</kbd>, and speak the consultation.' : 'The live mic needs Chrome or Edge. You can still dictate into the box with Wispr Flow, or type.'}</p>
+        <button id="btn-flow" class="btn btn-flow" type="button" aria-pressed="${state.settings.flowMode ? 'true' : 'false'}">⌨ ${state.settings.flowMode ? 'Wispr Flow is on' : 'Dictate with Wispr Flow'}</button>
+        <p id="flow-status" class="small flow-status"${state.settings.flowMode ? '' : ' hidden'}>${FLOW_HELP}</p>
         <button id="btn-ondevice" class="btn btn-ghost btn-sm" type="button" hidden>⬇ Download on-device speech for this language</button>
         <p id="interim" class="interim"></p>
       </div>
@@ -936,7 +938,9 @@ function renderCapture() {
     toast(ok ? 'On-device speech is ready: audio now stays on this device.' : 'Could not download on-device speech. You can still type or use Wispr Flow.', ok ? 'ok' : 'warn');
     await refreshSpeechStatus();
   };
-  $('#transcript').oninput = (e) => { state.transcript = e.target.value; };
+  $('#transcript').oninput = (e) => { state.transcript = e.target.value; if (state.settings.flowMode) flowTyped(e.target); };
+  $('#btn-flow').onclick = () => setFlowMode(!state.settings.flowMode);
+  if (state.settings.flowMode && !state.transcript) setTimeout(() => $('#transcript')?.focus(), 0);
   $('#btn-cancel').onclick = () => {
     state.transcript = '';
     if (adding) { state.appendMode = false; show('review'); } else show('home');
@@ -1123,6 +1127,7 @@ async function runExtraction() {
   if (btn) { btn.disabled = true; btn.textContent = 'Structuring…'; }
   state.extracting = true;
   const { record, source, note } = await extract(text, { expectName: !(state.appendMode && state.draft?.patient?.name) }).finally(() => { state.extracting = false; });
+  if (state.settings.flowMode) record.dictatedWith = 'wispr-flow';
   if (state.view !== 'capture') return; // the doctor moved on while this was running
   if (state.appendMode && state.draft) {
     const prev = state.draft;
@@ -1401,6 +1406,7 @@ function renderReview() {
         <select id="rv-lang" aria-label="Language you will speak">${LANGS.map((l) => `<option value="${l.code}" ${l.code === state.language ? 'selected' : ''}>${l.label}</option>`).join('')}</select>
         <button class="btn btn-voice" id="btn-voicecmd" type="button" aria-pressed="false" ${sr ? '' : 'disabled title="Needs Chrome or Edge"'}>🎙 Speak</button>
         <span id="cmd-status" class="cmd-status" aria-live="polite">${sr ? 'Tap Speak (or hold Space): add, change, or say “save”.' : ''}</span>
+        <input id="flow-cmd" class="flow-cmd" type="text" autocomplete="off" placeholder="${state.settings.flowMode ? 'Wispr Flow a command here' : 'Or type a command'}, e.g. change it to Olvance" aria-label="Command, dictated with Wispr Flow or typed">
       </div>
       <button class="btn" id="btn-readback" type="button" ${synthesisSupported() ? '' : 'disabled'}>🔊 Read back</button>
       <button class="btn btn-danger-ghost" id="btn-discard" type="button">Discard</button>
@@ -1563,6 +1569,7 @@ function bindReview() {
   $('#btn-addmore').onclick = () => { stopSpeaking(); state.appendMode = true; state.transcript = ''; show('capture'); };
   $('#btn-readback').onclick = readBack;
   $('#btn-voicecmd').onclick = onSpeakButton;
+  bindFlowCommand();
   $('#rv-lang').onchange = (e) => {
     state.language = e.target.value;
     refreshSpeechStatus();
@@ -2329,7 +2336,7 @@ function renderRx() {
       ${rec.followUpDays ? line('Follow-up', `${formatDate(addDays(when, rec.followUpDays))} (in ${formatDays(rec.followUpDays)})`) : ''}
       <p class="rx-teachback" id="rx-teachback"${rec.teachBack ? '' : ' hidden'}>${esc(teachBackSummary(rec.teachBack))}</p>
       <footer class="rx-foot">
-        <span>Confirmed ${rec.confirmedBy === 'voice' ? 'by voice ' : ''}at ${timeOf(when)}${rec.editedAt ? ` · edited ${formatDate(new Date(rec.editedAt))} ${timeOf(new Date(rec.editedAt))}` : ''} · dictated with ClinVox</span>
+        <span>Confirmed ${rec.confirmedBy === 'voice' ? 'by voice ' : ''}at ${timeOf(when)}${rec.editedAt ? ` · edited ${formatDate(new Date(rec.editedAt))} ${timeOf(new Date(rec.editedAt))}` : ''} · dictated with ${rec.dictatedWith === 'wispr-flow' ? 'Wispr Flow + ClinVox' : 'ClinVox'}</span>
         <span class="rx-sign">Signature</span>
       </footer>
     </article>`;
@@ -2351,6 +2358,55 @@ function renderRx() {
     show('review');
   };
   bindRxRest(rec, s, p, when);
+}
+
+// ---------- Wispr Flow as the speech engine ----------
+// Flow types what the doctor says into the focused box. With Flow on, the consultation box is focused, a
+// spoken "done" at the end ("…review in 4 days. Done.") structures it with no tap, and on the review screen a
+// command dictated into the command box ("change it to Olvance", "five days", "save") runs like a spoken one.
+const FLOW_HELP = 'Wispr Flow on: click in the box, press your Flow shortcut (hold Fn on a Mac, Ctrl + Windows on Windows) and speak. End with “done” and ClinVox structures it.';
+
+function setFlowMode(on) {
+  state.settings.flowMode = Boolean(on);
+  saveSettings(state.settings);
+  const b = $('#btn-flow');
+  if (b) { b.setAttribute('aria-pressed', String(state.settings.flowMode)); b.textContent = `⌨ ${state.settings.flowMode ? 'Wispr Flow is on' : 'Dictate with Wispr Flow'}`; }
+  const help = $('#flow-status');
+  if (help) help.hidden = !state.settings.flowMode;
+  if (state.settings.flowMode) {
+    if (state.listener) stopListening();
+    $('#transcript')?.focus();
+    toast('Wispr Flow on: dictate into the box with your Flow shortcut.', 'info');
+  }
+}
+
+let flowTimer = null;
+function flowTyped(ta) {
+  clearTimeout(flowTimer);
+  // Flow pastes a whole phrase at once; wait for it to settle, then look for "done" at the end.
+  flowTimer = setTimeout(() => {
+    const { text, ended } = stripEndPhrase(ta.value);
+    if (!ended || state.view !== 'capture') return;
+    ta.value = text;
+    state.transcript = text;
+    if (text.trim()) runExtraction();
+  }, 700);
+}
+
+function bindFlowCommand() {
+  const box = $('#flow-cmd');
+  if (!box) return;
+  let t = null;
+  const run = () => {
+    clearTimeout(t);
+    const text = box.value.trim();
+    if (!text) return;
+    box.value = '';
+    handleVoiceInput(text);
+  };
+  box.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); run(); } };
+  // A phrase pasted by Flow runs by itself once it settles; letters typed one by one wait for Enter.
+  box.oninput = (e) => { clearTimeout(t); if (state.settings.flowMode && (e.inputType === 'insertFromPaste' || (e.data || '').length > 3)) t = setTimeout(run, 900); };
 }
 
 // ---------- explaining the prescription to the patient (patient.js) ----------

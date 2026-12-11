@@ -180,3 +180,23 @@ test('the importer turns pasted results into an eval set and two CSV files for t
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('readings dictated with Wispr Flow are imported under their own speech source', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'clinvox-flow-'));
+  try {
+    const e01 = byId.get('E01');
+    const session = { v: 1, tester: 'Ravi', mic: 'flow', styles: ['english'], caseIds: ['E01'], index: 1,
+      readings: [{ caseId: 'E01', style: 'english', attempt: 1, transcript: e01.say, outcome: 'correct', at: '2026-12-11T09:00:00.000Z' }] };
+    const results = path.join(dir, 'flow.txt');
+    writeFileSync(results, resultsToText(session));
+    const out = path.join(dir, 'real-speech.json');
+    const script = fileURLToPath(new URL('../eval/import-tests.mjs', import.meta.url));
+    const log = execFileSync(process.execPath, [script, results, '--out', out], { encoding: 'utf8' });
+    assert.match(log, /Wispr Flow\s+1 read/);
+    const evalSet = JSON.parse(readFileSync(out, 'utf8'));
+    assert.deepEqual(Object.keys(evalSet.dictations[0].asr), ['wispr-flow']);
+    assert.match(readFileSync(path.join(dir, 'real-speech-readings.csv'), 'utf8'), /\nravi,English,flow,E01,correct,1,0,/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

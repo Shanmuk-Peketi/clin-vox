@@ -218,7 +218,7 @@ function saveDb() {
   return writing;
 }
 
-const META = ['id', 'transcript', 'language', 'source', 'status', 'createdAt', 'confirmedAt', 'confirmedBy', 'editedAt', 'appointmentId'];
+const META = ['id', 'transcript', 'language', 'source', 'dictatedWith', 'status', 'createdAt', 'confirmedAt', 'confirmedBy', 'editedAt', 'appointmentId'];
 function cleanVisit(raw, id) {
   const r = sanitizeRecord(raw);
   for (const k of META) if (raw[k] != null) r[k] = typeof raw[k] === 'number' ? raw[k] : String(raw[k]).slice(0, 20000);

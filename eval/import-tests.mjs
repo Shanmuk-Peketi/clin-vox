@@ -4,7 +4,8 @@
 //   npm run eval -- --file eval/real-speech.json       the full report: exact prescriptions, unsafe passes, WER
 // Writes (next to --out, default eval/real-speech.json):
 //   real-speech.json            each reading as a copy of its case (id "E01@priya#1") whose ASR transcript is
-//                               what Chrome heard, under one source per microphone ("chrome-laptop", ...)
+//                               what Chrome (or Wispr Flow) heard, under one source per microphone ("chrome-laptop", ...,
+//                               "wispr-flow")
 //   real-speech-readings.csv    one row per reading (Part A), scored with the current code
 //   real-speech-scenarios.csv   each tester's latest mark per Part B test
 // Only the first attempt at each case counts unless --all-attempts is given (later attempts are retries).
@@ -44,14 +45,15 @@ let skipped = 0;
 for (const s of sessions) {
   const who = testerKey(s.tester);
   testers.add(who);
-  const mic = ['laptop', 'headset', 'phone'].includes(s.mic) ? s.mic : 'other';
+  const mic = ['laptop', 'headset', 'phone', 'flow'].includes(s.mic) ? s.mic : 'other';
+  const source = mic === 'flow' ? 'wispr-flow' : `chrome-${mic}`; // Flow vs Chrome, compared by npm run eval
   for (const r of s.readings || []) {
     if (!allAttempts && r.attempt !== 1) continue;
     const kase = byId.get(r.caseId);
     const key = `${who}|${r.caseId}|${r.attempt}|${r.transcript}`;
     if (!kase || !r.transcript || seen.has(key)) { skipped += 1; continue; }
     seen.add(key);
-    dictations.push({ ...kase, id: `${kase.id}@${who}#${r.attempt}`, asr: { [`chrome-${mic}`]: r.transcript } });
+    dictations.push({ ...kase, id: `${kase.id}@${who}#${r.attempt}`, asr: { [source]: r.transcript } });
     const now = scoreReading(kase, r.transcript); // today's code, so the sheet matches npm run eval
     readings.push({
       tester: who, language: STYLE_LABEL[kase.style] || kase.style, mic, case: kase.id, group: kase.group || '', attempt: r.attempt,
@@ -89,7 +91,7 @@ console.log(`Read ${sessions.length} results block(s) from ${files.length} file(
 console.log(`\nPart A, ${allAttempts ? 'all attempts' : 'first tries'}, scored with the current code:`);
 console.log(line('All', readings));
 for (const st of ['english', 'hinglish', 'tenglish']) { const rows = readings.filter((r) => r.language === STYLE_LABEL[st]); if (rows.length) console.log(line(STYLE_LABEL[st], rows)); }
-for (const mic of ['laptop', 'headset', 'phone', 'other']) { const rows = readings.filter((r) => r.mic === mic); if (rows.length) console.log(line(`mic: ${mic}`, rows)); }
+for (const mic of ['laptop', 'headset', 'phone', 'flow', 'other']) { const rows = readings.filter((r) => r.mic === mic); if (rows.length) console.log(line(mic === 'flow' ? 'Wispr Flow' : `mic: ${mic}`, rows)); }
 const brand = readings.filter((r) => r.group === 'brand-safety');
 if (brand.length) console.log(line('brand-safety', brand));
 console.log('\nPart B, latest mark per tester:');
