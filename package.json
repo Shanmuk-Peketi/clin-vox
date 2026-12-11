@@ -11,6 +11,8 @@
   "scripts": {
     "start": "node server.js",
     "test": "node --test",
-    "eval": "node eval/run.mjs"
+    "eval": "node eval/run.mjs",
+    "tester:scripts": "node eval/make-tester-scripts.mjs",
+    "tester:import": "node eval/import-tests.mjs"
   }
 }

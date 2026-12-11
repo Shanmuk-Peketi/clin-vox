@@ -209,6 +209,18 @@ textarea { resize: vertical; line-height: 1.5; }
 .rx-table { width: 100%; border-collapse: collapse; margin-bottom: 14px; }
 .rx-table th, .rx-table td { text-align: left; padding: 8px; border-bottom: 1px solid var(--line); font-size: 0.95rem; }
 .rx-table th { font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); }
+/* Brand said (in brackets) and what the medicine is for, under the generic name: tells sound-alike brands apart. */
+.rx-brand { color: var(--ink-2); font-weight: 400; }
+.rx-use { display: block; font-size: 0.8em; color: var(--muted); }
+/* Pharmacist check panel (prescription screen, not printed) */
+.dispense { max-width: 760px; margin: 0 auto 16px; padding: 14px 16px; border: 1px solid var(--line); border-radius: 12px; background: #fff; }
+.dispense h3 { margin: 0 0 4px; font-size: 1.05rem; }
+.dispense-row { display: flex; gap: 8px; flex-wrap: wrap; margin: 8px 0; }
+.dispense-row input { flex: 1 1 220px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; font-size: 1rem; }
+.dispense-item { margin: 6px 0; padding: 8px 10px; border-radius: 8px; font-weight: 600; }
+.dispense-ok { background: #e5f4e4; color: #1d5b2a; }
+.dispense-check { background: #f9eeda; color: #7a4b00; }
+.dispense-stop { background: #fbebeb; color: #9b1c1c; }
 .rx-foot { display: flex; justify-content: space-between; align-items: flex-end; gap: 12px; margin-top: 36px; color: var(--muted); font-size: 0.8rem; }
 .rx-sign { border-top: 1px solid var(--ink-2); padding-top: 4px; min-width: 160px; text-align: center; color: var(--ink-2); }
 
@@ -402,3 +414,30 @@ dialog::backdrop { background: rgba(15, 23, 42, 0.45); }
 }
 @media (prefers-reduced-motion: reduce) { .hf-dot.is-live { animation: none; } }
 @media (max-width: 900px) { .hf-status { order: 2; } }
+
+/* ---------- tester page (/test.html) ---------- */
+.tester { max-width: 720px; }
+.tester-card { background: #fff; border: 1px solid var(--line); border-radius: 16px; padding: 20px; box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04); }
+.tester-card h1 { margin: 0 0 8px; font-size: 1.4rem; }
+.tester-progress { margin: 0; font-weight: 700; color: var(--primary); }
+.tester-script { font-size: 1.35rem; line-height: 1.5; font-weight: 600; margin: 12px 0 16px; padding: 14px; background: var(--bg); border-radius: 12px; }
+.tester-actions { display: flex; gap: 10px; flex-wrap: wrap; margin: 12px 0; }
+.tester-heard { min-height: 1.4em; color: var(--ink-2); font-style: italic; }
+.tester-field { display: block; margin: 14px 0; border: none; padding: 0; }
+.tester-field legend { font-weight: 700; margin-bottom: 6px; }
+.tester-field label { display: flex; align-items: center; gap: 10px; margin: 8px 0; }
+.tester-field input[type="checkbox"], .tester-field input[type="radio"] { width: 20px; height: 20px; min-height: 0; margin: 0; flex: none; }
+.tester-field > label:has(input[type="text"]) { display: block; }
+.tester-field input[type="text"] { display: block; width: 100%; margin-top: 6px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; font-size: 1rem; }
+.tester-pre { white-space: pre-wrap; word-break: break-all; max-height: 200px; overflow: auto; background: var(--bg); padding: 8px; border-radius: 8px; }
+/* tester page, Part B: tests in the app, marked here */
+.tester-card + .tester-card { margin-top: 16px; }
+.tester-card h2 { margin: 0 0 8px; font-size: 1.15rem; }
+.tc { border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; margin: 10px 0; background: #fff; }
+.tc > summary { cursor: pointer; font-weight: 600; line-height: 1.5; }
+.tc[open] > summary { margin-bottom: 6px; }
+.tc-id { display: inline-block; min-width: 2.8em; color: var(--primary); font-weight: 700; }
+.tc-say { font-weight: 600; padding: 10px 12px; margin: 4px 0 10px; background: var(--bg); border-radius: 10px; }
+.tc-pick[aria-pressed="true"] { background: var(--primary); border-color: var(--primary); color: #fff; }
+.chip-stop { background: var(--danger-soft); color: var(--danger); border-color: #fecaca; }
+.chip-skip { background: var(--bg); color: var(--ink-2); }

@@ -27,6 +27,9 @@ export const DOSE_LIMITS = {
   Omeprazole: { maxDaily: 40, unit: 'mg' }, // NFI: 20-40 mg once daily
   Cefixime: { maxDaily: 400, unit: 'mg' }, // NFI: 200-400 mg/day in 1-2 doses
   Ciprofloxacin: { maxDaily: 1500, unit: 'mg' }, // NFI: 250-750 mg twice daily
+  Olmesartan: { maxDaily: 40, unit: 'mg' }, // label: 20 mg once daily, max 40 mg/day
+  Olanzapine: { maxDaily: 20, unit: 'mg' }, // label: 5-20 mg once daily
+  Linagliptin: { maxDaily: 5, unit: 'mg' }, // label: 5 mg once daily
   // Vitamin D3 60,000 IU is a weekly (or single loading) dose in Indian practice, never daily.
   'Vitamin D3': { unit: 'IU', frequencies: ['once weekly', 'once (stat)'] },
 };

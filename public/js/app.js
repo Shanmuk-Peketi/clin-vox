@@ -4,7 +4,7 @@ import {
   validateRecord, buildReadBack, buildRxText, sanitizeRecord, applyUnitAssumptions, applyRecordPatch, shiftFieldPaths,
   FREQUENCIES, UNITS, formatDose, formatFrequency, formatDuration, formatDays, formatDate, addDays,
   emptyRecord, patientHistory, normalizePhone, pruneAcknowledgements, shiftAcknowledgements,
-  formatAge,
+  formatAge, brandOf, useOf,
 } from './clinical.js';
 import {
   Listener, speak as speakNow, stopSpeaking, isSpeaking, recognitionsLive, recognitionSupported, synthesisSupported,
@@ -17,6 +17,7 @@ import {
   useLocalStore, storeMode, setPin, PinRequired,
 } from './clinicApi.js';
 import { summarizeDay, visitsToCsv } from './report.js';
+import { checkDispense } from './dispense.js';
 
 const LANGS = [
   { code: 'en-IN', label: 'English (India)' },
@@ -1927,6 +1928,20 @@ function handleCommand(text, { quiet = false, cmd: given } = {}) {
       reply = done.join(', ');
       break;
     }
+    case 'replaceDrug': {
+      // "change Oleanz to Olvance", "I meant Olvance": a misheard (often sound-alike) medicine. Keep the dose
+      // details; the doctor's earlier confirmations for this medicine are dropped because the drug changed.
+      if (d.kind === 'intake') { cmd = { type: 'unknown' }; return handleCommand(text, { quiet, cmd }); }
+      const m = d.medications[cmd.index];
+      const before = brandOf(m) || m.drug;
+      m.drug = cmd.drug;
+      m.spoken = cmd.spoken || cmd.drug;
+      delete m.heardAs;
+      delete m.unlisted;
+      clearUnclear(`medications.${cmd.index}.drug`);
+      reply = `${before} changed to ${brandOf(m) || m.drug}`;
+      break;
+    }
     case 'setName': d.patient.name = cmd.name; reply = `Name: ${cmd.name}`; break;
     case 'removeMed': { const m = removeItem('medications', cmd.index); d.focusMed = null; reply = `Removed ${m.drug}`; break; }
     default: {
@@ -2225,7 +2240,18 @@ function renderRx() {
       <button class="btn" id="btn-copy" type="button">Copy as text</button>
       <button class="btn" id="btn-fhir" type="button">Export FHIR R4 JSON</button>
       <button class="btn btn-ghost" id="btn-all" type="button">All visits</button>
+      <button class="btn" id="btn-dispense" type="button" aria-expanded="false" aria-controls="dispense">💊 Pharmacist check</button>
     </div>
+    <section class="dispense no-print" id="dispense" hidden>
+      <h3>Pharmacist check</h3>
+      <p class="small">Before handing over, say or type the medicine you picked and its strength, e.g. “Olvance 20”. ClinVox checks it against this prescription.</p>
+      <div class="dispense-row">
+        <input id="dispense-text" type="text" placeholder="e.g. Olvance 20" autocomplete="off" aria-label="Medicine being handed over">
+        ${micAvailable() ? '<button class="btn" id="btn-dispense-mic" type="button">🎙 Speak</button>' : ''}
+        <button class="btn btn-primary" id="btn-dispense-check" type="button">Check</button>
+      </div>
+      <div id="dispense-result" aria-live="polite"></div>
+    </section>
     <article class="rx" id="rx-sheet">
       <header class="rx-head">
         <div><h2>${esc(s.clinicName)}</h2><p>${esc(s.clinicAddress)}</p></div>
@@ -2241,7 +2267,7 @@ function renderRx() {
       <div class="rx-symbol" aria-hidden="true">℞</div>
       <table class="rx-table">
         <thead><tr><th>#</th><th>Medicine</th><th>Dose</th><th>How often</th><th>Duration</th><th>Instructions</th></tr></thead>
-        <tbody>${(rec.medications || []).map((m, i) => `<tr><td>${i + 1}</td><td><strong>${esc(m.drug)}</strong></td><td>${esc(formatDose(m))}</td><td>${esc(formatFrequency(m))}</td><td>${esc(formatDuration(m))}</td><td>${esc(m.instructions || '—')}</td></tr>`).join('') || '<tr><td colspan="6">No medicines</td></tr>'}</tbody>
+        <tbody>${(rec.medications || []).map((m, i) => `<tr><td>${i + 1}</td><td><strong>${esc(m.drug)}</strong>${brandOf(m) ? ` <span class="rx-brand">(${esc(brandOf(m))})</span>` : ''}${useOf(m.drug) ? `<span class="rx-use">for ${esc(useOf(m.drug))}</span>` : ''}</td><td>${esc(formatDose(m))}</td><td>${esc(formatFrequency(m))}</td><td>${esc(formatDuration(m))}</td><td>${esc(m.instructions || '—')}</td></tr>`).join('') || '<tr><td colspan="6">No medicines</td></tr>'}</tbody>
       </table>
       ${line('Advice', (rec.advice || []).join('; '))}
       ${rec.followUpDays ? line('Follow-up', `${formatDate(addDays(when, rec.followUpDays))} (in ${formatDays(rec.followUpDays)})`) : ''}
@@ -2270,8 +2296,63 @@ function renderRx() {
   bindRxRest(rec, s, p, when);
 }
 
+// ---------- pharmacist check (dispense.js) ----------
+// The pharmacist says the medicine they picked ("Olvance 20"); a sound-alike brand, a shared brand or a wrong
+// strength is stopped before it reaches the patient.
+const DISPENSE_LEVEL = { ok: '✓', check: '⚠', stop: '✗' };
+function renderDispense(res) {
+  if (res.verdict === 'empty') return `<p class="dispense-item dispense-check">⚠ ${esc(res.speech)}</p>`;
+  const items = res.items.map((x) => `<p class="dispense-item dispense-${x.level}">${DISPENSE_LEVEL[x.level]} ${esc(x.message)}</p>`).join('');
+  const pending = res.pending.length ? `<p class="small">Still to hand over: ${esc(res.pending.join('; '))}</p>` : (res.verdict === 'ok' ? '<p class="small">Everything on the prescription has been checked.</p>' : '');
+  return items + pending;
+}
+function bindDispense(rec) {
+  const btn = $('#btn-dispense');
+  const box = $('#dispense');
+  if (!btn || !box) return;
+  btn.onclick = () => {
+    box.hidden = !box.hidden;
+    btn.setAttribute('aria-expanded', String(!box.hidden));
+    if (!box.hidden) $('#dispense-text').focus();
+  };
+  const run = (text) => {
+    const res = checkDispense(rec, text);
+    $('#dispense-result').innerHTML = renderDispense(res);
+    speak(res.speech);
+  };
+  $('#btn-dispense-check').onclick = () => run($('#dispense-text').value);
+  $('#dispense-text').onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); run(e.target.value); } };
+  const mic = $('#btn-dispense-mic');
+  if (mic) mic.onclick = () => dispenseByVoice(mic, (t) => { $('#dispense-text').value = t; run(t); });
+}
+async function dispenseByVoice(btn, onText) {
+  if (state.dispenseVoice) { state.dispenseVoice.stop(); return; }
+  stopSpeaking();
+  // Hands-free may be listening for "ClinVox": stop it first, so only one microphone is ever open.
+  if (state.hf?.wake) { stopWake(); await waitForIdle(); }
+  let heard = '';
+  const listener = new Listener({
+    lang: state.language,
+    processLocally: speechMode() === 'local',
+    onStart: () => { btn.classList.add('is-on'); btn.textContent = '● Listening…'; },
+    onInterim: (t) => { if (t) $('#dispense-text').value = t; },
+    onFinal: (t) => { heard = t || heard; if (heard.trim()) listener.stop(); },
+    onEnd: () => {
+      state.dispenseVoice = null;
+      btn.classList.remove('is-on');
+      btn.textContent = '🎙 Speak';
+      scheduleWake(300); // hands-free (if on) listens for "ClinVox" again
+      if (heard.trim()) onText(heard.trim()); else toast('Nothing heard.', 'info');
+    },
+    onError: (code) => { const msg = speechErrorMessage(code); if (msg) toast(msg, 'warn'); },
+  });
+  state.dispenseVoice = listener;
+  if (!listener.start()) { state.dispenseVoice = null; toast('Could not start the microphone.', 'warn'); scheduleWake(300); }
+}
+
 function bindRxRest(rec, s, p, when) {
   $('#btn-all').onclick = () => show('home');
+  bindDispense(rec);
   const printBtn = $('#btn-print');
   if (printBtn) printBtn.onclick = () => {
     window.print();
