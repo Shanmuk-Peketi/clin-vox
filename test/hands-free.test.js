@@ -220,3 +220,22 @@ test('Nurse: "print and hand over" and "hand over" by voice, in English, Hindi a
   assert.equal(parseWake('hand over', { role: 'doctor', awake: true }), null); // the doctor never hands over
   assert.equal(parseWake('hand over', { role: 'nurse' }), null); // hands-free: only after "ClinVox"
 });
+
+test('"Explain to the patient" and "pharmacist check" in Devanagari and Telugu script', () => {
+  for (const t of ['క్లిన్‌వాక్స్ ఎక్స్‌ప్లెయిన్ టు ది పేషెంట్', 'క్లిన్‌వాక్స్ ఎక్స్‌ప్లెయిన్', 'क्लिनवॉक्स एक्सप्लेन टू द पेशेंट', 'ClinVox explain to the patient']) {
+    assert.equal(intent(t, doctor), 'explain', t);
+    assert.equal(intent(t, nurse), 'explain', t);
+  }
+  for (const t of ['क्लिनवॉक्स फार्मासिस्ट चेक', 'క్లిన్‌వాక్స్ ఫార్మసిస్ట్ చెక్', 'क्लिनवॉक्स फार्मेसी चेक', 'క్లిన్‌వాక్స్ ఫార్మసీ చెక్', 'ClinVox pharmacist check', 'ClinVox pharmacist', 'ClinVox pharmacy mode']) {
+    assert.equal(intent(t, doctor), 'dispense', t);
+    assert.equal(intent(t, nurse), 'dispense', t);
+  }
+  // still not commands
+  for (const t of ['ClinVox pharmacist is late', 'ClinVox check the weather', 'pharmacist check']) assert.equal(intent(t, doctor), null, t);
+});
+
+test('heardWakeWord: the wake word started the phrase, whether or not a command followed', async () => {
+  const { heardWakeWord } = await import('../public/js/parser.js');
+  for (const t of ['ClinVox what is the time', 'clean box next patient please come in', 'క్లిన్‌వాక్స్ ఏమిటి', 'Okay ClinVox']) assert.equal(heardWakeWord(t), true, t);
+  for (const t of ['next patient', 'so ClinVox next patient', 'I told ClinVox next patient', '', null]) assert.equal(heardWakeWord(t), false, String(t));
+});

@@ -1446,12 +1446,14 @@ const NURSE_VERB = '(?:karo|kar do|kardo|karein|kijiye|kar dijiye|cheyandi|cheyy
 const NURSE_HANDOVER = '(?:(?:hand|haind|hyand|hend|hyaand)\\s?(?:over|ovar|owar|ovar)(?:ed)?|handed over|handover|give (?:it )?to (?:the )?patient|given to (?:the )?patient|(?:patient ko |unko |inko )?de (?:do|diya|diye|dijiye|dena)|diya|ivvandi|ichcheyandi|ichheyandi|ichcheshanu|ichchesanu|ichesanu|ichchanu|ichanu|ichcheyi)';
 // Nurse: "explain", "explain in Hindi", "patient ko hindi mein samjhao", "telugu lo cheppandi", "mandulu vivarinchandi":
 // play the talking prescription aloud. Any order of these words, as long as one of them is an explain verb.
-const EXPLAIN_VERB = new Set(['explain', 'eksplain', 'iksplain', 'explane', 'samjhao', 'samjhaao', 'samjhaiye', 'samjhayiye', 'samjha', 'samjhana', 'samjhado', 'samajhao', 'samajhaie', 'samajhaiye', 'samajha', 'samajhaao', 'samajhado',
+// "ekspleyin" (Telugu script) and "eksaplen" / "eksplen" (Devanagari) are "explain" as the app romanizes them.
+const EXPLAIN_VERB = new Set(['explain', 'eksplain', 'iksplain', 'explane', 'ekspleyin', 'eksplein', 'eksaplen', 'eksplen', 'iksplen', 'samjhao', 'samjhaao', 'samjhaiye', 'samjhayiye', 'samjha', 'samjhana', 'samjhado', 'samajhao', 'samajhaie', 'samajhaiye', 'samajha', 'samajhaao', 'samajhado',
   'batao', 'bataiye', 'sunao', 'sunaiye', 'suna', 'cheppandi', 'chepandi', 'cheppu', 'vivarinchandi', 'vivarinchu', 'vinipinchandi', 'vinipinchu', 'read', 'play']);
 const EXPLAIN_LANG = { hindi: 'hi', hindee: 'hi', telugu: 'te', telugulo: 'te', telgu: 'te', english: 'en', inglish: 'en', angrezi: 'en', angreji: 'en' };
 const EXPLAIN_FILLER = new Set(['patient', 'patients', 'ko', 'ki', 'ke', 'unko', 'inko', 'unhe', 'inhe', 'it', 'the', 'this', 'medicines', 'medicine', 'prescription', 'dawai', 'dawaiyan', 'davai', 'dawa',
   'mandulu', 'mandula', 'gurinchi', 'in', 'mein', 'me', 'mai', 'main', 'lo', 'to', 'him', 'her', 'them', 'out', 'aloud', 'loud', 'again', 'phir', 'se', 'malli', 'please', 'do', 'dijiye', 'dijie', 'de', 'karo', 'kar', 'kardo',
-  'cheyandi', 'cheyyandi', 'and', 'language', 'bhasha', 'bhasa', 'basha', 'bashalo', 'how', 'to', 'take', 'lena', 'hai', 'ela', 'vesukovalo', 'cheyi', 'ji', 'garu', 'andi']);
+  'cheyandi', 'cheyyandi', 'and', 'language', 'bhasha', 'bhasa', 'basha', 'bashalo', 'how', 'to', 'take', 'lena', 'hai', 'ela', 'vesukovalo', 'cheyi', 'ji', 'garu', 'andi',
+  'di', 'd']); // "the" as Telugu (ది) and Devanagari (द) script romanize
 function explainCommand(rest) {
   const words = rest.split(' ').filter(Boolean);
   if (!words.some((w) => EXPLAIN_VERB.has(w))) return null;
@@ -1476,7 +1478,8 @@ const WAKE_INTENTS = [
   // "explain to the patient", "patient ko samjhao", "patient ki cheppandi": read the prescription to the patient
   { intent: 'explain', roles: ['doctor', 'nurse'], re: /^(?:explain(?: it| this| the prescription| the medicines?)?(?: to (?:the )?(?:patient|pesent))?|(?:read|tell|say)(?: it)?(?: out)? to (?:the )?(?:patient|pesent)|tell (?:the )?(?:patient|pesent)|(?:patient|pesent|mareez|mariz|marij|rogi)(?: ko)? (?:samjhao|samjhaiye|samjha do|samjhaao|samjhaye|batao|bataiye|bata do)|(?:patient|pesent|rogi)(?: ki| ku| gariki)? (?:cheppandi|chepandi|cheppu|chepu|vivarinchandi|vivarinchu|ardham cheppandi))$/ },
   // "pharmacist check", "check the medicine", "dawai check karo", "mandulu check cheyyandi"
-  { intent: 'dispense', roles: ['doctor', 'nurse'], re: /^(?:(?:pharmacist|pharmacy|farmasist|farmacist|pharmasist)(?: check| mode)?|check (?:the )?(?:medicine|medicines|box|strip|dispensing)|(?:dawai|dawa|dava|davai|mandu|mandulu) (?:check|chek)(?: karo| kijiye| cheyyandi| cheyandi)?)$/ },
+  // Devanagari and Telugu script romanize "pharmacist check" as "pharmasist chek" and "pharmacy" as "pharmesi" / "pharmasi".
+  { intent: 'dispense', roles: ['doctor', 'nurse'], re: /^(?:(?:pharmacist|pharmacy|farmasist|farmacist|pharmasist|pharmesi|pharmasi|farmesi|farmasi)(?: (?:check|chek))?(?: mode)?|(?:check|chek) (?:the )?(?:medicine|medicines|box|strip|dispensing)|(?:dawai|dawa|dava|davai|mandu|mandulu) (?:check|chek)(?: karo| kijiye| cheyyandi| cheyandi)?)$/ },
 ];
 
 // Lowercase, romanized (Devanagari / Telugu script as the app reads commands), punctuation and hyphens as spaces.
@@ -1512,6 +1515,15 @@ export function parseWake(text, { role = null, awake = false } = {}) {
   const hit = WAKE_INTENTS.find((x) => x.roles.includes(r) && x.re.test(rest));
   if (hit && hit.intent === 'explain') return { intent: 'explain', ...explainCommand(rest) };
   return hit ? { intent: hit.intent } : null;
+}
+
+/**
+ * True when the phrase starts with the wake word ("ClinVox …", "clean box …"), whether or not a command
+ * followed. The app uses it to show what it heard when the command was not understood, so a tester sees
+ * why nothing happened instead of silence.
+ */
+export function heardWakeWord(text) {
+  return WAKE_RE.test(wakeText(text));
 }
 
 /**

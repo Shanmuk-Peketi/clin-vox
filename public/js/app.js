@@ -1,5 +1,5 @@
 // ClinVox: app shell. Views: home → capture (speak) → review (check, voice commands) → prescription.
-import { parseTranscript, parseCommand, mergeRecords, normalizeText, findMedicationMentions, parseMedAttributes, parseWake, wakeHint, stripEndPhrase } from './parser.js';
+import { parseTranscript, parseCommand, mergeRecords, normalizeText, findMedicationMentions, parseMedAttributes, parseWake, wakeHint, heardWakeWord, stripEndPhrase } from './parser.js';
 import {
   validateRecord, buildReadBack, buildRxText, sanitizeRecord, applyUnitAssumptions, applyRecordPatch, shiftFieldPaths,
   FREQUENCIES, UNITS, formatDose, formatFrequency, formatDuration, formatDays, formatDate, addDays,
@@ -327,11 +327,18 @@ function waitForIdle(ms = 1500) {
 function onWakeHeard(text) {
   const awake = Date.now() < state.hf.awakeUntil;
   const hit = parseWake(text, { role: state.role, awake });
+  // For testing: every phrase the desk microphone finished, and what it became (browser console only).
+  console.info('[hands-free] heard:', JSON.stringify(text), '→', hit ? hit.intent : 'no command');
   if (!hit) {
     // A command for the other desk ("ClinVox, next patient" on the nurse desk): say what works here.
-    // Anything else is not said to ClinVox and is ignored silently.
     const hint = wakeHint(text, { role: state.role, awake });
-    if (hint) { state.hf.lastActivity = Date.now(); state.hf.awakeUntil = 0; toast(hint, 'warn'); speak(hint); }
+    if (hint) { state.hf.lastActivity = Date.now(); state.hf.awakeUntil = 0; toast(hint, 'warn'); speak(hint); return; }
+    // "ClinVox" was heard but what followed is not a command: show what was heard, so the doctor knows why
+    // nothing happened. Shown, never spoken: the wake microphone is open and would hear it.
+    if (heardWakeWord(text)) {
+      toast(`Heard “${String(text).trim()}”, which is not a command. Say: ${state.role === 'nurse' ? 'ClinVox, new patient' : 'ClinVox, next patient'}.`, 'warn');
+    }
+    // Anything else is not said to ClinVox and is ignored silently.
     return;
   }
   state.hf.lastActivity = Date.now();
