@@ -5,7 +5,8 @@ WORKDIR /app
 ENV NODE_ENV=production \
     PORT=3000
 
-COPY package.json server.js ./
+# Every root-level module server.js imports must be listed here (test/docker.test.js checks it).
+COPY package.json server.js server-speech.js ./
 COPY public ./public
 
 # Clinic data (queue + prescriptions) is kept in /app/data: mount a volume there so it survives updates.
