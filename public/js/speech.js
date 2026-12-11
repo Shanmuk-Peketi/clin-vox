@@ -116,6 +116,14 @@ function pickVoice(lang) {
   return voices.find((v) => v.lang === lang) || voices.find((v) => v.lang?.startsWith(lang.split('-')[0])) || null;
 }
 
+/** Does this browser have a voice for `lang`? 'yes' | 'no' | 'unknown' (voices not loaded yet, or no speech). */
+export function voiceStatus(lang) {
+  if (!synthesisSupported()) return 'no';
+  const voices = window.speechSynthesis.getVoices();
+  if (!voices.length) return 'unknown';
+  return pickVoice(lang) ? 'yes' : 'no';
+}
+
 // What the app is saying right now, so hands-free mode never opens a command microphone over its own voice.
 let speechSeq = 0;
 let speakingSince = 0;

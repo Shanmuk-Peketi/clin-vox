@@ -9,6 +9,7 @@ import { extname, resolve, sep, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomUUID, timingSafeEqual, createHash } from 'node:crypto';
 import { sanitizeRecord, applyRecordPatch, validateRecord, FREQUENCIES } from './public/js/clinical.js';
+import { cleanTeachBack } from './public/js/patient.js';
 
 const ROOT = resolve(fileURLToPath(new URL('./public', import.meta.url)));
 const PORT = Number(process.env.PORT ?? 3000); // PORT=0 picks a free port (used by the tests)
@@ -221,6 +222,8 @@ const META = ['id', 'transcript', 'language', 'source', 'status', 'createdAt', '
 function cleanVisit(raw, id) {
   const r = sanitizeRecord(raw);
   for (const k of META) if (raw[k] != null) r[k] = typeof raw[k] === 'number' ? raw[k] : String(raw[k]).slice(0, 20000);
+  const tb = cleanTeachBack(raw.teachBack);
+  if (tb) r.teachBack = tb;
   r.id = id;
   r.status = 'confirmed';
   r.confirmedAt = Number(raw.confirmedAt) || Date.now();
