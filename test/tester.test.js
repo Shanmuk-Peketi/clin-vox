@@ -16,6 +16,7 @@ import {
 import { parseTranscript, parseCommand } from '../public/js/parser.js';
 import { validateRecord } from '../public/js/clinical.js';
 import { checkDispense } from '../public/js/dispense.js';
+import { teachBackQuestion, checkTeachBack } from '../public/js/patient.js';
 
 const byId = new Map(TESTER_SCRIPTS.map((c) => [c.id, c]));
 
@@ -74,7 +75,7 @@ const say = (id, i = 0) => TEST_CASES.find((t) => t.id === id).say[i].text.repla
 const draft = (text) => ({ ...parseTranscript(text, { expectName: true }), transcript: text });
 
 test('Part B tests are complete, numbered in order, the core ones first', () => {
-  assert.deepEqual(TEST_CASES.map((t) => t.id), ['TC1', 'TC2', 'TC3', 'TC4', 'TC5', 'TC6', 'TC7', 'TC8']);
+  assert.deepEqual(TEST_CASES.map((t) => t.id), ['TC1', 'TC2', 'TC3', 'TC4', 'TC5', 'TC6', 'TC7', 'TC8', 'TC9', 'TC10']);
   const firstExtra = TEST_CASES.findIndex((t) => !t.core);
   assert.ok(firstExtra > 0 && TEST_CASES.slice(firstExtra).every((t) => !t.core), 'core tests come first');
   for (const t of TEST_CASES) {
@@ -119,6 +120,12 @@ test('every Part B test does what its "should happen" says', () => {
   const hi = draft(say('TC7', 0));
   assert.equal(validateRecord(hi).ok, true);
   assert.match(hi.medications.map((m) => `${m.drug} ${m.strength}`).join(), /Ondansetron 4/);
+  // TC9: the teach-back on TC1's prescription asks about Paracetamol, three times a day.
+  const tb = teachBackQuestion(tc1, 'te');
+  assert.equal(tb.expected, 3);
+  assert.equal(checkTeachBack('okasari', tb).correct, false);
+  assert.equal(checkTeachBack('moodu sarlu', tb).correct, true);
+  assert.equal(checkTeachBack('teen baar', teachBackQuestion(tc1, 'hi')).correct, true);
   const te = validateRecord(draft(say('TC7', 1)));
   assert.equal(te.ok, true);
   assert.ok(te.warnings.some((w) => /Metronidazole/.test(w.message)));

@@ -86,6 +86,11 @@ export async function updateAppointment(id, patch) {
 export async function saveVisit(visit) {
   return mode === 'local' ? local.saveVisit(visit) : call('PUT', `/api/visits/${encodeURIComponent(visit.id)}`, visit);
 }
+/** Server speech (/api/transcribe): base64 16 kHz WAV to text with the Wispr Flow API or the clinic's own model. */
+export async function transcribeAudio(audio, lang) {
+  if (mode === 'local') throw new Error('Server speech needs the ClinVox server.');
+  return call('POST', '/api/transcribe', { audio, lang });
+}
 export async function clearAll() {
   return mode === 'local' ? local.clearAll() : call('DELETE', '/api/visits', {});
 }

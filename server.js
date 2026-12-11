@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { randomUUID, timingSafeEqual, createHash } from 'node:crypto';
 import { sanitizeRecord, applyRecordPatch, validateRecord, FREQUENCIES } from './public/js/clinical.js';
 import { cleanTeachBack } from './public/js/patient.js';
+import { speechProvider, transcribe, MAX_AUDIO_BYTES } from './server-speech.js';
 
 const ROOT = resolve(fileURLToPath(new URL('./public', import.meta.url)));
 const PORT = Number(process.env.PORT ?? 3000); // PORT=0 picks a free port (used by the tests)
@@ -420,7 +421,25 @@ const handler = async (req, res) => {
         message: AI_ENABLED ? `AI extraction on (${LLM_MODEL})` : 'AI key not set: using the on-device parser',
         clinicStore: true,
         pinRequired: Boolean(CLINIC_PIN),
+        // Server speech: 'wispr-flow' (Flow API key set), 'open-model' (ASR_URL set) or null (off).
+        serverSpeech: speechProvider(),
       });
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/transcribe') {
+      if (!checkSameOrigin(req)) return send(res, 403, { error: 'forbidden_origin', message: 'Only the ClinVox app may call this endpoint.' });
+      if (!/^application\/json\b/i.test(req.headers['content-type'] || '')) return send(res, 415, { error: 'json_required', message: 'Send Content-Type: application/json.' });
+      if (!speechProvider()) return send(res, 501, { error: 'speech_not_configured', message: 'Server speech is off: use Chrome or Wispr Flow dictation.' });
+      if (!pinOk(req)) return send(res, 401, { error: 'pin_required', message: 'Enter the clinic PIN.' });
+      if (rateLimited(req)) return send(res, 429, { error: 'rate_limited', message: 'Too many requests.' }, undefined, { 'Retry-After': '60' });
+      const raw = await readBody(req, Math.ceil(MAX_AUDIO_BYTES * 4 / 3) + 4096);
+      let payload;
+      try { payload = JSON.parse(raw || '{}'); } catch { return send(res, 400, { error: 'bad_json' }); }
+      try {
+        return send(res, 200, await transcribe({ audio: payload?.audio, lang: payload?.lang }));
+      } catch (err) {
+        return send(res, err.status || 502, { error: err.code || 'speech_failed', message: err.message });
+      }
     }
 
     if (url.pathname.startsWith('/api/') && (await handleClinicApi(req, res, url))) return undefined;

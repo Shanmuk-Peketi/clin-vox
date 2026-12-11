@@ -14,8 +14,9 @@ import { toFhirBundle } from './fhir.js';
 import { loadSettings, saveSettings, loadDraft, saveDraft } from './store.js';
 import {
   fetchClinic, createAppointment, updateAppointment, saveVisit, clearAll, migrateLocalVisits,
-  useLocalStore, storeMode, setPin, PinRequired,
+  useLocalStore, storeMode, setPin, PinRequired, transcribeAudio,
 } from './clinicApi.js';
+import { WavRecorder } from './recorder.js';
 import { summarizeDay, visitsToCsv } from './report.js';
 import { checkDispense } from './dispense.js';
 import {
@@ -911,6 +912,7 @@ function renderCapture() {
         <p id="mic-status" class="mic-status">${sr ? 'Tap the mic, or hold <kbd>Space</kbd>, and speak the consultation.' : 'The live mic needs Chrome or Edge. You can still dictate into the box with Wispr Flow, or type.'}</p>
         <button id="btn-flow" class="btn btn-flow" type="button" aria-pressed="${state.settings.flowMode ? 'true' : 'false'}">⌨ ${state.settings.flowMode ? 'Wispr Flow is on' : 'Dictate with Wispr Flow'}</button>
         <p id="flow-status" class="small flow-status"${state.settings.flowMode ? '' : ' hidden'}>${FLOW_HELP}</p>
+        ${SERVER_SPEECH[state.config.serverSpeech] ? `<button id="btn-server-rec" class="btn btn-flow" type="button" aria-pressed="false">🎙 Record with ${SERVER_SPEECH[state.config.serverSpeech]}</button>` : ''}
         <button id="btn-ondevice" class="btn btn-ghost btn-sm" type="button" hidden>⬇ Download on-device speech for this language</button>
         <p id="interim" class="interim"></p>
       </div>
@@ -940,6 +942,8 @@ function renderCapture() {
   };
   $('#transcript').oninput = (e) => { state.transcript = e.target.value; if (state.settings.flowMode) flowTyped(e.target); };
   $('#btn-flow').onclick = () => setFlowMode(!state.settings.flowMode);
+  const srv = $('#btn-server-rec');
+  if (srv) srv.onclick = () => toggleServerRecording(srv);
   if (state.settings.flowMode && !state.transcript) setTimeout(() => $('#transcript')?.focus(), 0);
   $('#btn-cancel').onclick = () => {
     state.transcript = '';
@@ -1127,7 +1131,9 @@ async function runExtraction() {
   if (btn) { btn.disabled = true; btn.textContent = 'Structuring…'; }
   state.extracting = true;
   const { record, source, note } = await extract(text, { expectName: !(state.appendMode && state.draft?.patient?.name) }).finally(() => { state.extracting = false; });
-  if (state.settings.flowMode) record.dictatedWith = 'wispr-flow';
+  if (state.serverDictated) record.dictatedWith = state.serverDictated;
+  else if (state.settings.flowMode) record.dictatedWith = 'wispr-flow';
+  state.serverDictated = null;
   if (state.view !== 'capture') return; // the doctor moved on while this was running
   if (state.appendMode && state.draft) {
     const prev = state.draft;
@@ -2336,7 +2342,7 @@ function renderRx() {
       ${rec.followUpDays ? line('Follow-up', `${formatDate(addDays(when, rec.followUpDays))} (in ${formatDays(rec.followUpDays)})`) : ''}
       <p class="rx-teachback" id="rx-teachback"${rec.teachBack ? '' : ' hidden'}>${esc(teachBackSummary(rec.teachBack))}</p>
       <footer class="rx-foot">
-        <span>Confirmed ${rec.confirmedBy === 'voice' ? 'by voice ' : ''}at ${timeOf(when)}${rec.editedAt ? ` · edited ${formatDate(new Date(rec.editedAt))} ${timeOf(new Date(rec.editedAt))}` : ''} · dictated with ${rec.dictatedWith === 'wispr-flow' ? 'Wispr Flow + ClinVox' : 'ClinVox'}</span>
+        <span>Confirmed ${rec.confirmedBy === 'voice' ? 'by voice ' : ''}at ${timeOf(when)}${rec.editedAt ? ` · edited ${formatDate(new Date(rec.editedAt))} ${timeOf(new Date(rec.editedAt))}` : ''} · dictated with ${DICTATED_WITH[rec.dictatedWith] || 'ClinVox'}</span>
         <span class="rx-sign">Signature</span>
       </footer>
     </article>`;
@@ -2365,6 +2371,52 @@ function renderRx() {
 // spoken "done" at the end ("…review in 4 days. Done.") structures it with no tap, and on the review screen a
 // command dictated into the command box ("change it to Olvance", "five days", "save") runs like a spoken one.
 const FLOW_HELP = 'Wispr Flow on: click in the box, press your Flow shortcut (hold Fn on a Mac, Ctrl + Windows on Windows) and speak. End with “done” and ClinVox structures it.';
+
+// Server speech (server-speech.js): record here, the clinic's server transcribes with the Wispr Flow API or
+// its own open-source model (EkaCare's Parrotlet, IndicConformer, Whisper…). Shown only when one is set up.
+const SERVER_SPEECH = { 'wispr-flow': 'the Wispr Flow API', 'open-model': "the clinic's own model" };
+const DICTATED_WITH = {
+  'wispr-flow': 'Wispr Flow + ClinVox',
+  'wispr-flow-api': 'the Wispr Flow API + ClinVox',
+  'open-model': "the clinic's own speech model + ClinVox",
+};
+
+async function toggleServerRecording(btn) {
+  const reset = () => { btn.disabled = false; btn.setAttribute('aria-pressed', 'false'); btn.textContent = `🎙 Record with ${SERVER_SPEECH[state.config.serverSpeech]}`; };
+  if (state.serverRec) {
+    const rec = state.serverRec;
+    state.serverRec = null;
+    btn.disabled = true;
+    btn.textContent = '… Transcribing';
+    try {
+      const audio = await rec.stop();
+      if (!audio) { toast('Nothing was recorded.', 'info'); return; }
+      const out = await transcribeAudio(audio, state.language);
+      const ta = $('#transcript');
+      if (!ta) return;
+      const { text, ended } = stripEndPhrase(`${ta.value.trim()} ${out.text || ''}`.trim());
+      ta.value = text;
+      state.transcript = text;
+      state.serverDictated = state.config.serverSpeech === 'wispr-flow' ? 'wispr-flow-api' : 'open-model';
+      if (ended && text.trim()) runExtraction();
+    } catch (err) {
+      toast(err?.message || 'Server speech failed: use the mic or Wispr Flow.', 'warn');
+    } finally {
+      reset();
+    }
+    return;
+  }
+  if (state.listener) stopListening();
+  try {
+    const rec = new WavRecorder();
+    await rec.start();
+    state.serverRec = rec;
+    btn.setAttribute('aria-pressed', 'true');
+    btn.textContent = '■ Stop and transcribe';
+  } catch {
+    toast('Could not open the microphone.', 'warn');
+  }
+}
 
 function setFlowMode(on) {
   state.settings.flowMode = Boolean(on);
