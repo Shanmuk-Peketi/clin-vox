@@ -1372,6 +1372,10 @@ const WAKE_INTENTS = [
   // "hand over", "handed over", "patient ko de diya", "ichcheshanu": the prescription was given to the patient
   { intent: 'handover', roles: ['nurse'], re: new RegExp(`^(?:mark (?:it |as )?|it is |its )?${NURSE_HANDOVER}(?: ${NURSE_VERB})?$`) },
   { intent: 'print', roles: ['nurse'], re: /^print(?: (?:next|nekst|the next one|next one|it|prescription|the prescription|next prescription|karo|kar do|cheyyandi|cheyi))?$/ },
+  // "explain to the patient", "patient ko samjhao", "patient ki cheppandi": read the prescription to the patient
+  { intent: 'explain', roles: ['doctor', 'nurse'], re: /^(?:explain(?: it| this| the prescription| the medicines?)?(?: to (?:the )?(?:patient|pesent))?|(?:read|tell|say)(?: it)?(?: out)? to (?:the )?(?:patient|pesent)|tell (?:the )?(?:patient|pesent)|(?:patient|pesent|mareez|mariz|marij|rogi)(?: ko)? (?:samjhao|samjhaiye|samjha do|samjhaao|samjhaye|batao|bataiye|bata do)|(?:patient|pesent|rogi)(?: ki| ku| gariki)? (?:cheppandi|chepandi|cheppu|chepu|vivarinchandi|vivarinchu|ardham cheppandi))$/ },
+  // "pharmacist check", "check the medicine", "dawai check karo", "mandulu check cheyyandi"
+  { intent: 'dispense', roles: ['doctor', 'nurse'], re: /^(?:(?:pharmacist|pharmacy|farmasist|farmacist|pharmasist)(?: check| mode)?|check (?:the )?(?:medicine|medicines|box|strip|dispensing)|(?:dawai|dawa|dava|davai|mandu|mandulu) (?:check|chek)(?: karo| kijiye| cheyyandi| cheyandi)?)$/ },
 ];
 
 // Lowercase, romanized (Devanagari / Telugu script as the app reads commands), punctuation and hyphens as spaces.
@@ -1387,7 +1391,8 @@ function wakeText(text) {
  * Hands-free wake phrases on the desk. The wake word must start the utterance ("ClinVox, next patient"),
  * so "next patient please come in" said in the room does nothing. Returns {intent} or null:
  * doctor: 'next' (call the next patient), 'walkin' (new consultation); nurse: 'intake' (new patient), 'print';
- * both: 'off' (stop listening); the wake word alone: 'wake'. With `awake` (just after "ClinVox" alone,
+ * both: 'off' (stop listening), 'explain' (read the prescription to the patient), 'dispense' (pharmacist check);
+ * the wake word alone: 'wake'. With `awake` (just after "ClinVox" alone,
  * answered with "Yes?") one command is accepted without the wake word. Anything else is null.
  */
 export function parseWake(text, { role = null, awake = false } = {}) {

@@ -441,3 +441,24 @@ dialog::backdrop { background: rgba(15, 23, 42, 0.45); }
 .tc-pick[aria-pressed="true"] { background: var(--primary); border-color: var(--primary); color: #fff; }
 .chip-stop { background: var(--danger-soft); color: var(--danger); border-color: #fecaca; }
 .chip-skip { background: var(--bg); color: var(--ink-2); }
+/* explaining the prescription to the patient (patient.js) */
+.explain { border: 1px solid var(--line); border-radius: 14px; padding: 14px 16px; margin: 0 0 16px; background: #fff; }
+.explain h3 { margin: 0 0 6px; }
+.explain-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 8px 0; }
+.explain-row input { flex: 1 1 200px; min-height: 40px; }
+.explain-lang { display: flex; gap: 8px; align-items: center; font-weight: 600; }
+.explain-lines { margin: 8px 0; padding-left: 1.4em; font-size: 1.1rem; line-height: 1.6; }
+.explain-lines li.is-saying { background: var(--primary-soft, #e8f0fe); border-radius: 6px; }
+.explain-q { font-weight: 600; margin: 8px 0; }
+.explain-voice { color: var(--warn, #9a6700); }
+.explain-heard { margin: 6px 0 2px; color: var(--ink-2); }
+.teach-ok { color: var(--ok, #137333); font-weight: 600; }
+.teach-stop { color: var(--danger); font-weight: 600; }
+.teach-check { color: var(--warn, #9a6700); font-weight: 600; }
+.rx-teachback { font-size: 0.9rem; margin: 6px 0; }
+/* Wispr Flow as the speech engine */
+.btn-flow { margin-top: 10px; }
+.btn-flow[aria-pressed="true"] { background: var(--primary); border-color: var(--primary); color: #fff; }
+.flow-status { margin: 6px 0 0; color: var(--ink-2); }
+.flow-cmd { flex: 1 1 220px; min-height: 40px; }
+.tester-flow { width: 100%; margin: 8px 0; font: inherit; padding: 10px; border: 1px solid var(--line); border-radius: 10px; }

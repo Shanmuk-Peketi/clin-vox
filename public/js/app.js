@@ -8,16 +8,21 @@ import {
 } from './clinical.js';
 import {
   Listener, speak as speakNow, stopSpeaking, isSpeaking, recognitionsLive, recognitionSupported, synthesisSupported,
-  speechErrorMessage, onDeviceStatus, installOnDevice,
+  speechErrorMessage, onDeviceStatus, installOnDevice, voiceStatus,
 } from './speech.js';
 import { toFhirBundle } from './fhir.js';
 import { loadSettings, saveSettings, loadDraft, saveDraft } from './store.js';
 import {
   fetchClinic, createAppointment, updateAppointment, saveVisit, clearAll, migrateLocalVisits,
-  useLocalStore, storeMode, setPin, PinRequired,
+  useLocalStore, storeMode, setPin, PinRequired, transcribeAudio,
 } from './clinicApi.js';
+import { WavRecorder } from './recorder.js';
 import { summarizeDay, visitsToCsv } from './report.js';
 import { checkDispense } from './dispense.js';
+import {
+  PATIENT_LANGS, patientLangFor, explainLines, teachBackQuestion, checkTeachBack, teachBackReply, closingLine,
+  teachBackRecord, teachBackSummary,
+} from './patient.js';
 
 const LANGS = [
   { code: 'en-IN', label: 'English (India)' },
@@ -246,12 +251,13 @@ function scheduleWake(ms) {
 // while the tab is visible and no other recognition is open.
 function syncWake() {
   renderHandsFree();
-  const wanted = handsFreeOn() && state.view === 'home' && Boolean(state.role) && !document.hidden && !state.hf.switching;
+  // The desk, and an open prescription ("ClinVox, explain to the patient", "ClinVox, pharmacist check").
+  const wanted = handsFreeOn() && (state.view === 'home' || state.view === 'rx') && Boolean(state.role) && !document.hidden && !state.hf.switching;
   if (!wanted) { stopWake(); return; }
   if (state.hf.wake) return;
   const wait = state.hf.resumeAt - Date.now();
   if (wait > 0) { scheduleWake(wait); return; }
-  if (state.listener || state.command.listener || state.field?.listener || state.nurseVoice) { scheduleWake(300); return; }
+  if (state.listener || state.command.listener || state.field?.listener || state.nurseVoice || state.dispenseVoice || state.patientVoice || state.explaining) { scheduleWake(300); return; }
   if (recognitionsLive() > 0) {
     // A recognition that was just stopped is still closing. (If its end never arrives, go ahead after 4 s.)
     if (!state.hf.idleWaitSince) state.hf.idleWaitSince = Date.now();
@@ -341,6 +347,7 @@ async function runWakeIntent(intent) {
   if (intent === 'print') { printNextReady(); return; }
   if (intent === 'printHandover') { printNextReady({ handover: true }); return; }
   if (intent === 'handover') { handOverByVoice(); return; }
+  if (intent === 'explain' || intent === 'dispense') { voiceOnPrescription(intent); return; }
   if (intent === 'next' && !queueInfo().waiting.length) {
     toast('Nobody is waiting.', 'info');
     speak('Nobody is waiting.');
@@ -351,6 +358,7 @@ async function runWakeIntent(intent) {
   stopWake();
   await waitForIdle();
   state.hf.switching = false;
+  if (state.view === 'rx') show('home'); // "ClinVox, next patient" said over an open prescription
   if (state.view !== 'home' || !handsFreeOn()) { syncWake(); return; }
   if (intent === 'next') {
     const next = queueInfo().waiting[0];
@@ -364,6 +372,36 @@ async function runWakeIntent(intent) {
   else if (intent === 'intake') startIntake();
   else { syncWake(); return; }
   if (state.view === 'capture' && handsFreeOn()) startListening(); // as if the mic were tapped
+}
+
+// "ClinVox, explain to the patient" / "ClinVox, pharmacist check": the prescription on screen, or else the newest
+// one saved today, is opened and the explanation (or the pharmacist's microphone) starts with no tap.
+function voiceTargetVisit() {
+  if (state.view === 'rx' && state.rxId) return state.visits.find((v) => v.id === state.rxId) || null;
+  return state.visits.filter((v) => sameDay(v.confirmedAt)).sort((a, b) => (b.confirmedAt || 0) - (a.confirmedAt || 0))[0] || null;
+}
+
+async function voiceOnPrescription(intent) {
+  const v = voiceTargetVisit();
+  if (!v) { toast('No saved prescription yet.', 'info'); speak('There is no prescription yet.'); return; }
+  // The wake microphone stays closed (switching) until the next microphone is open, so it can't take the
+  // pharmacist's or the patient's words.
+  state.hf.switching = true;
+  stopWake();
+  await waitForIdle();
+  if (state.view !== 'rx' || state.rxId !== v.id) { state.rxId = v.id; show('rx'); }
+  if (intent === 'explain') {
+    openPanel('explain');
+    explainToPatient(v.id); // marks itself busy before its first await
+    state.hf.switching = false;
+    return;
+  }
+  openPanel('dispense');
+  const mic = $('#btn-dispense-mic');
+  if (!mic) { state.hf.switching = false; $('#dispense-text')?.focus(); speak('Type the medicine you picked.'); scheduleWake(300); return; }
+  await say('Say the medicine you picked.', 'en-IN');
+  mic.click(); // opens the pharmacist's microphone at once (the wake one is already closed)
+  state.hf.switching = false;
 }
 
 // The prescription open on screen (nurse), if it has not been handed over yet.
@@ -872,6 +910,9 @@ function renderCapture() {
         </label>
         <button id="btn-mic" class="mic" type="button" aria-pressed="false" aria-label="Start dictation" ${sr ? '' : 'disabled'}>${MIC_ICON}</button>
         <p id="mic-status" class="mic-status">${sr ? 'Tap the mic, or hold <kbd>Space</kbd>, and speak the consultation.' : 'The live mic needs Chrome or Edge. You can still dictate into the box with Wispr Flow, or type.'}</p>
+        <button id="btn-flow" class="btn btn-flow" type="button" aria-pressed="${state.settings.flowMode ? 'true' : 'false'}">⌨ ${state.settings.flowMode ? 'Wispr Flow is on' : 'Dictate with Wispr Flow'}</button>
+        <p id="flow-status" class="small flow-status"${state.settings.flowMode ? '' : ' hidden'}>${FLOW_HELP}</p>
+        ${SERVER_SPEECH[state.config.serverSpeech] ? `<button id="btn-server-rec" class="btn btn-flow" type="button" aria-pressed="false">🎙 Record with ${SERVER_SPEECH[state.config.serverSpeech]}</button>` : ''}
         <button id="btn-ondevice" class="btn btn-ghost btn-sm" type="button" hidden>⬇ Download on-device speech for this language</button>
         <p id="interim" class="interim"></p>
       </div>
@@ -899,7 +940,11 @@ function renderCapture() {
     toast(ok ? 'On-device speech is ready: audio now stays on this device.' : 'Could not download on-device speech. You can still type or use Wispr Flow.', ok ? 'ok' : 'warn');
     await refreshSpeechStatus();
   };
-  $('#transcript').oninput = (e) => { state.transcript = e.target.value; };
+  $('#transcript').oninput = (e) => { state.transcript = e.target.value; if (state.settings.flowMode) flowTyped(e.target); };
+  $('#btn-flow').onclick = () => setFlowMode(!state.settings.flowMode);
+  const srv = $('#btn-server-rec');
+  if (srv) srv.onclick = () => toggleServerRecording(srv);
+  if (state.settings.flowMode && !state.transcript) setTimeout(() => $('#transcript')?.focus(), 0);
   $('#btn-cancel').onclick = () => {
     state.transcript = '';
     if (adding) { state.appendMode = false; show('review'); } else show('home');
@@ -1086,6 +1131,9 @@ async function runExtraction() {
   if (btn) { btn.disabled = true; btn.textContent = 'Structuring…'; }
   state.extracting = true;
   const { record, source, note } = await extract(text, { expectName: !(state.appendMode && state.draft?.patient?.name) }).finally(() => { state.extracting = false; });
+  if (state.serverDictated) record.dictatedWith = state.serverDictated;
+  else if (state.settings.flowMode) record.dictatedWith = 'wispr-flow';
+  state.serverDictated = null;
   if (state.view !== 'capture') return; // the doctor moved on while this was running
   if (state.appendMode && state.draft) {
     const prev = state.draft;
@@ -1364,6 +1412,7 @@ function renderReview() {
         <select id="rv-lang" aria-label="Language you will speak">${LANGS.map((l) => `<option value="${l.code}" ${l.code === state.language ? 'selected' : ''}>${l.label}</option>`).join('')}</select>
         <button class="btn btn-voice" id="btn-voicecmd" type="button" aria-pressed="false" ${sr ? '' : 'disabled title="Needs Chrome or Edge"'}>🎙 Speak</button>
         <span id="cmd-status" class="cmd-status" aria-live="polite">${sr ? 'Tap Speak (or hold Space): add, change, or say “save”.' : ''}</span>
+        <input id="flow-cmd" class="flow-cmd" type="text" autocomplete="off" placeholder="${state.settings.flowMode ? 'Wispr Flow a command here' : 'Or type a command'}, e.g. change it to Olvance" aria-label="Command, dictated with Wispr Flow or typed">
       </div>
       <button class="btn" id="btn-readback" type="button" ${synthesisSupported() ? '' : 'disabled'}>🔊 Read back</button>
       <button class="btn btn-danger-ghost" id="btn-discard" type="button">Discard</button>
@@ -1526,6 +1575,7 @@ function bindReview() {
   $('#btn-addmore').onclick = () => { stopSpeaking(); state.appendMode = true; state.transcript = ''; show('capture'); };
   $('#btn-readback').onclick = readBack;
   $('#btn-voicecmd').onclick = onSpeakButton;
+  bindFlowCommand();
   $('#rv-lang').onchange = (e) => {
     state.language = e.target.value;
     refreshSpeechStatus();
@@ -2240,8 +2290,27 @@ function renderRx() {
       <button class="btn" id="btn-copy" type="button">Copy as text</button>
       <button class="btn" id="btn-fhir" type="button">Export FHIR R4 JSON</button>
       <button class="btn btn-ghost" id="btn-all" type="button">All visits</button>
+      <button class="btn" id="btn-explain" type="button" aria-expanded="false" aria-controls="explain">🗣 Explain to patient</button>
       <button class="btn" id="btn-dispense" type="button" aria-expanded="false" aria-controls="dispense">💊 Pharmacist check</button>
     </div>
+    <section class="explain no-print" id="explain" hidden>
+      <h3>Explain to the patient</h3>
+      <p class="small">ClinVox reads this prescription aloud in the patient's language, from fixed sentences (no AI translation), then asks one question to check they understood.</p>
+      <div class="explain-row">
+        <label class="explain-lang">Language
+          <select id="explain-lang">${Object.entries(PATIENT_LANGS).map(([k, l]) => `<option value="${k}">${l.label}</option>`).join('')}</select>
+        </label>
+        <button class="btn btn-primary" id="btn-explain-go" type="button">▶ Explain and ask</button>
+      </div>
+      <p class="small explain-voice" id="explain-voice"></p>
+      <ol class="explain-lines" id="explain-lines"></ol>
+      <p class="explain-q" id="explain-q"></p>
+      <div class="explain-row">
+        <input id="explain-answer" type="text" placeholder="Or type the patient's answer" autocomplete="off" aria-label="Patient's answer">
+        <button class="btn" id="btn-explain-check" type="button">Check answer</button>
+      </div>
+      <div id="explain-result" aria-live="polite"></div>
+    </section>
     <section class="dispense no-print" id="dispense" hidden>
       <h3>Pharmacist check</h3>
       <p class="small">Before handing over, say or type the medicine you picked and its strength, e.g. “Olvance 20”. ClinVox checks it against this prescription.</p>
@@ -2271,8 +2340,9 @@ function renderRx() {
       </table>
       ${line('Advice', (rec.advice || []).join('; '))}
       ${rec.followUpDays ? line('Follow-up', `${formatDate(addDays(when, rec.followUpDays))} (in ${formatDays(rec.followUpDays)})`) : ''}
+      <p class="rx-teachback" id="rx-teachback"${rec.teachBack ? '' : ' hidden'}>${esc(teachBackSummary(rec.teachBack))}</p>
       <footer class="rx-foot">
-        <span>Confirmed ${rec.confirmedBy === 'voice' ? 'by voice ' : ''}at ${timeOf(when)}${rec.editedAt ? ` · edited ${formatDate(new Date(rec.editedAt))} ${timeOf(new Date(rec.editedAt))}` : ''} · dictated with ClinVox</span>
+        <span>Confirmed ${rec.confirmedBy === 'voice' ? 'by voice ' : ''}at ${timeOf(when)}${rec.editedAt ? ` · edited ${formatDate(new Date(rec.editedAt))} ${timeOf(new Date(rec.editedAt))}` : ''} · dictated with ${DICTATED_WITH[rec.dictatedWith] || 'ClinVox'}</span>
         <span class="rx-sign">Signature</span>
       </footer>
     </article>`;
@@ -2294,6 +2364,273 @@ function renderRx() {
     show('review');
   };
   bindRxRest(rec, s, p, when);
+}
+
+// ---------- Wispr Flow as the speech engine ----------
+// Flow types what the doctor says into the focused box. With Flow on, the consultation box is focused, a
+// spoken "done" at the end ("…review in 4 days. Done.") structures it with no tap, and on the review screen a
+// command dictated into the command box ("change it to Olvance", "five days", "save") runs like a spoken one.
+const FLOW_HELP = 'Wispr Flow on: click in the box, press your Flow shortcut (hold Fn on a Mac, Ctrl + Windows on Windows) and speak. End with “done” and ClinVox structures it.';
+
+// Server speech (server-speech.js): record here, the clinic's server transcribes with the Wispr Flow API or
+// its own open-source model (EkaCare's Parrotlet, IndicConformer, Whisper…). Shown only when one is set up.
+const SERVER_SPEECH = { 'wispr-flow': 'the Wispr Flow API', 'open-model': "the clinic's own model" };
+const DICTATED_WITH = {
+  'wispr-flow': 'Wispr Flow + ClinVox',
+  'wispr-flow-api': 'the Wispr Flow API + ClinVox',
+  'open-model': "the clinic's own speech model + ClinVox",
+};
+
+async function toggleServerRecording(btn) {
+  const reset = () => { btn.disabled = false; btn.setAttribute('aria-pressed', 'false'); btn.textContent = `🎙 Record with ${SERVER_SPEECH[state.config.serverSpeech]}`; };
+  if (state.serverRec) {
+    const rec = state.serverRec;
+    state.serverRec = null;
+    btn.disabled = true;
+    btn.textContent = '… Transcribing';
+    try {
+      const audio = await rec.stop();
+      if (!audio) { toast('Nothing was recorded.', 'info'); return; }
+      const out = await transcribeAudio(audio, state.language);
+      const ta = $('#transcript');
+      if (!ta) return;
+      const { text, ended } = stripEndPhrase(`${ta.value.trim()} ${out.text || ''}`.trim());
+      ta.value = text;
+      state.transcript = text;
+      state.serverDictated = state.config.serverSpeech === 'wispr-flow' ? 'wispr-flow-api' : 'open-model';
+      if (ended && text.trim()) runExtraction();
+    } catch (err) {
+      toast(err?.message || 'Server speech failed: use the mic or Wispr Flow.', 'warn');
+    } finally {
+      reset();
+    }
+    return;
+  }
+  if (state.listener) stopListening();
+  try {
+    const rec = new WavRecorder();
+    await rec.start();
+    state.serverRec = rec;
+    btn.setAttribute('aria-pressed', 'true');
+    btn.textContent = '■ Stop and transcribe';
+  } catch {
+    toast('Could not open the microphone.', 'warn');
+  }
+}
+
+function setFlowMode(on) {
+  state.settings.flowMode = Boolean(on);
+  saveSettings(state.settings);
+  const b = $('#btn-flow');
+  if (b) { b.setAttribute('aria-pressed', String(state.settings.flowMode)); b.textContent = `⌨ ${state.settings.flowMode ? 'Wispr Flow is on' : 'Dictate with Wispr Flow'}`; }
+  const help = $('#flow-status');
+  if (help) help.hidden = !state.settings.flowMode;
+  if (state.settings.flowMode) {
+    if (state.listener) stopListening();
+    $('#transcript')?.focus();
+    toast('Wispr Flow on: dictate into the box with your Flow shortcut.', 'info');
+  }
+}
+
+let flowTimer = null;
+function flowTyped(ta) {
+  clearTimeout(flowTimer);
+  // Flow pastes a whole phrase at once; wait for it to settle, then look for "done" at the end.
+  flowTimer = setTimeout(() => {
+    const { text, ended } = stripEndPhrase(ta.value);
+    if (!ended || state.view !== 'capture') return;
+    ta.value = text;
+    state.transcript = text;
+    if (text.trim()) runExtraction();
+  }, 700);
+}
+
+function bindFlowCommand() {
+  const box = $('#flow-cmd');
+  if (!box) return;
+  let t = null;
+  const run = () => {
+    clearTimeout(t);
+    const text = box.value.trim();
+    if (!text) return;
+    box.value = '';
+    handleVoiceInput(text);
+  };
+  box.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); run(); } };
+  // A phrase pasted by Flow runs by itself once it settles; letters typed one by one wait for Enter.
+  box.oninput = (e) => { clearTimeout(t); if (state.settings.flowMode && (e.inputType === 'insertFromPaste' || (e.data || '').length > 3)) t = setTimeout(run, 900); };
+}
+
+// ---------- explaining the prescription to the patient (patient.js) ----------
+// Read aloud in Telugu, Hindi or English from fixed sentences, then one teach-back question ("How many times a
+// day will you take Metformin?"). The patient answers by voice (or the nurse types it); the result is saved on the
+// visit and printed. Two wrong answers end it with "ask the doctor or nurse".
+const explainLang = () => ($('#explain-lang')?.value in PATIENT_LANGS ? $('#explain-lang').value : 'en');
+
+function renderExplainLines(rec, lang) {
+  if (!$('#explain-lines')) return;
+  $('#explain-lines').innerHTML = explainLines(rec, lang).map((l, i) => `<li data-line="${i}">${esc(l.text)}</li>`).join('');
+  const q = teachBackQuestion(rec, lang);
+  $('#explain-q').textContent = q ? `Question for the patient: ${q.text}` : 'No question to ask: every medicine here is only when needed.';
+  const v = voiceStatus(PATIENT_LANGS[lang].speech);
+  $('#explain-voice').textContent = v === 'no'
+    ? `This browser has no ${PATIENT_LANGS[lang].label} voice, so it may sound wrong. Microsoft Edge or an Android phone usually has one; the text is on screen either way.`
+    : '';
+}
+
+function openPanel(name) {
+  const box = $(`#${name}`);
+  const btn = $(`#btn-${name}`);
+  if (!box || !btn) return;
+  box.hidden = false;
+  btn.setAttribute('aria-expanded', 'true');
+}
+
+function bindExplain(rec) {
+  const btn = $('#btn-explain');
+  const box = $('#explain');
+  if (!btn || !box) return;
+  $('#explain-lang').value = rec.teachBack?.lang in PATIENT_LANGS ? rec.teachBack.lang : patientLangFor(rec.language || state.language);
+  renderExplainLines(rec, explainLang());
+  $('#explain-lang').onchange = () => { state.teach = null; renderExplainLines(rec, explainLang()); };
+  btn.onclick = () => {
+    box.hidden = !box.hidden;
+    btn.setAttribute('aria-expanded', String(!box.hidden));
+    if (!box.hidden) renderExplainLines(rec, explainLang()); // voices may have loaded since
+  };
+  $('#btn-explain-go').onclick = () => explainToPatient(rec.id);
+  const typed = () => typedTeachBack(rec.id, $('#explain-answer').value);
+  $('#btn-explain-check').onclick = typed;
+  $('#explain-answer').onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); typed(); } };
+}
+
+// Speak and wait until it has been said (with a time limit, as some engines never report the end).
+function say(text, lang) {
+  return new Promise((resolve) => {
+    if (!text) { resolve(); return; }
+    const t = setTimeout(resolve, Math.max(4000, text.length * 120));
+    speak(text, { lang, onEnd: () => { clearTimeout(t); resolve(); } });
+  });
+}
+
+// One answer from the patient, in their language ('' when nothing was heard).
+function listenOnce(lang, ms = 9000) {
+  return new Promise((resolve) => {
+    let heard = '';
+    let timer = null;
+    const listener = new Listener({
+      lang,
+      continuous: false,
+      processLocally: speechMode() === 'local',
+      onInterim: (t) => { if (t && $('#explain-answer')) $('#explain-answer').value = t; },
+      onFinal: (t) => { heard = t || heard; if (heard.trim()) listener.stop(); },
+      onEnd: () => { clearTimeout(timer); state.patientVoice = null; resolve(heard.trim()); },
+      onError: (code) => { const msg = speechErrorMessage(code); if (msg && code !== 'no-speech') toast(msg, 'warn'); },
+    });
+    state.patientVoice = listener;
+    timer = setTimeout(() => listener.stop(), ms);
+    if (!listener.start()) { clearTimeout(timer); state.patientVoice = null; resolve(''); }
+  });
+}
+
+function showTeachResult(html) { if ($('#explain-result')) $('#explain-result').innerHTML = html; }
+
+function markLine(i) {
+  document.querySelectorAll('#explain-lines li').forEach((li) => li.classList.toggle('is-saying', Number(li.dataset.line) === i));
+}
+
+// Checks one answer (spoken or typed), records it and says the reply. Returns the result.
+async function answerTeachBack(rec, q, lang, heard) {
+  const res = checkTeachBack(heard, q);
+  if (!state.teach || state.teach.id !== rec.id || state.teach.lang !== lang) state.teach = { id: rec.id, lang, tries: [] };
+  if (res.value != null) state.teach.tries.push({ heard, ...res });
+  const reply = teachBackReply(res, q, lang);
+  showTeachResult(`<p class="explain-heard">Heard: “${esc(heard)}”</p><p class="teach-${res.correct ? 'ok' : res.value == null ? 'check' : 'stop'}">${res.correct ? '✓' : res.value == null ? '⚠' : '✗'} ${esc(reply)}</p>`);
+  await say(reply, PATIENT_LANGS[lang].speech);
+  return res;
+}
+
+async function saveTeachBack(id, q, lang) {
+  const rec = state.visits.find((v) => v.id === id);
+  if (!rec || !state.teach) return;
+  const tb = teachBackRecord(q, lang, state.teach.tries);
+  try {
+    const saved = await saveVisit({ ...rec, teachBack: tb });
+    const at = state.visits.findIndex((x) => x.id === saved.id);
+    if (at >= 0) state.visits[at] = saved;
+    const line = $('#rx-teachback');
+    if (line) { line.textContent = teachBackSummary(saved.teachBack || tb); line.hidden = false; }
+  } catch {
+    toast('Could not save the teach-back result.', 'warn');
+  }
+  showTeachResult(`<p class="teach-${tb.understood ? 'ok' : 'stop'}">${tb.understood ? '✓' : '✗'} ${esc(teachBackSummary(tb))}</p>`);
+}
+
+async function explainToPatient(id) {
+  if (state.explaining) return;
+  const rec = state.visits.find((v) => v.id === id);
+  if (!rec) return;
+  const lang = explainLang();
+  const voice = PATIENT_LANGS[lang].speech;
+  const go = $('#btn-explain-go');
+  state.explaining = true;
+  state.teach = { id, lang, tries: [] };
+  if (go) { go.disabled = true; go.textContent = '● Explaining…'; }
+  try {
+    stopSpeaking();
+    if (state.hf?.wake) { stopWake(); await waitForIdle(); }
+    renderExplainLines(rec, lang);
+    const lines = explainLines(rec, lang);
+    showTeachResult('<p class="small">Explaining…</p>');
+    for (let i = 0; i < lines.length; i += 1) { markLine(i); await say(lines[i].text, voice); }
+    markLine(-1);
+    const q = teachBackQuestion(rec, lang);
+    if (!q) { await saveTeachBack(id, null, lang); return; }
+    if (!micAvailable()) {
+      await say(q.text, voice);
+      showTeachResult('<p class="small">The live microphone is off: type the patient\'s answer below.</p>');
+      return;
+    }
+    let wrong = 0;
+    let unheard = 0;
+    for (;;) {
+      await say(q.text, voice);
+      showTeachResult('<p class="small">● Listening for the patient\'s answer…</p>');
+      const heard = await listenOnce(voice);
+      if (!heard) {
+        unheard += 1;
+        if (unheard >= 2) { showTeachResult('<p class="small">No answer heard. Type it below, or tap ▶ to try again.</p>'); return; }
+        await say(teachBackReply({ value: null }, q, lang), voice);
+        continue;
+      }
+      const res = await answerTeachBack(rec, q, lang, heard);
+      if (res.correct) break;
+      if (res.value == null) { unheard += 1; if (unheard >= 2) break; continue; }
+      wrong += 1;
+      if (wrong >= 2) break;
+      const again = lines.findIndex((l) => l.medIndex === q.medIndex);
+      if (again >= 0) { markLine(again); await say(lines[again].text, voice); markLine(-1); }
+    }
+    if (state.teach.tries.length) {
+      const understood = state.teach.tries.some((t) => t.correct);
+      await say(closingLine(understood, lang), voice);
+      await saveTeachBack(id, q, lang);
+    }
+  } finally {
+    state.explaining = false;
+    if (go) { go.disabled = false; go.textContent = '▶ Explain and ask'; }
+    scheduleWake(300);
+  }
+}
+
+async function typedTeachBack(id, text) {
+  const rec = state.visits.find((v) => v.id === id);
+  if (!rec || !String(text || '').trim()) return;
+  const lang = explainLang();
+  const q = teachBackQuestion(rec, lang);
+  if (!q) return;
+  const res = await answerTeachBack(rec, q, lang, String(text).trim());
+  if (res.value != null) await saveTeachBack(id, q, lang);
 }
 
 // ---------- pharmacist check (dispense.js) ----------
@@ -2353,6 +2690,7 @@ async function dispenseByVoice(btn, onText) {
 function bindRxRest(rec, s, p, when) {
   $('#btn-all').onclick = () => show('home');
   bindDispense(rec);
+  bindExplain(rec);
   const printBtn = $('#btn-print');
   if (printBtn) printBtn.onclick = () => {
     window.print();

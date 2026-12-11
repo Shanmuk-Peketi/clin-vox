@@ -158,6 +158,21 @@ export const TEST_CASES = [
     steps: 'On the desk tap 🎙 Hands-free. Say “ClinVox, new patient”, then the TC1 line, then “done”. Listen to the read-back and say “save”. Tap 🎙 Hands-free again to turn it off.',
     expect: 'No taps needed once hands-free is on: the dictation starts, stops on “done”, is read back, and “save” sends it to the nurse.',
   },
+  {
+    id: 'TC9', core: false, title: 'Explain to the patient, with a check question',
+    say: [
+      { label: 'First answer, wrong on purpose', text: 'Telugu: okasari · Hindi: ek baar · English: once' },
+      { label: 'Then the right answer', text: 'Telugu: moodu sarlu · Hindi: teen baar · English: three times' },
+    ],
+    steps: 'Open Anil’s prescription from TC1 (Today’s prescriptions). Tap 🗣 Explain to patient, pick Telugu, Hindi or English, tap ▶ Explain and ask. When it asks how many times a day, give the wrong answer, then the right one.',
+    expect: 'It reads each medicine aloud in that language, asks “how many times a day for Paracetamol?”, corrects the wrong answer and explains again, accepts the right one, and the prescription then says “understood ✓”. If your browser has no voice for that language, it says so on screen.',
+  },
+  {
+    id: 'TC10', core: false, title: 'Wispr Flow mode (a laptop with Wispr Flow installed)',
+    say: [{ text: 'The TC1 line, then “done”.' }],
+    steps: 'Walk-in, tap ⌨ Dictate with Wispr Flow, then use your Flow shortcut and say the line. On the review screen, Flow “change it to 5 days” into the command box.',
+    expect: 'Flow types the line into the box and ClinVox structures it by itself when you say “done”; the command from the box is applied; after saving, the prescription says “dictated with Wispr Flow + ClinVox”.',
+  },
 ];
 
 /** How a tester marks a Part B test. */

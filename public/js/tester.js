@@ -52,6 +52,7 @@ function renderStart(main) {
         <label><input type="radio" name="t-mic" value="laptop" checked> Laptop's built-in mic</label>
         <label><input type="radio" name="t-mic" value="headset"> Earphones or headset with a mic</label>
         <label><input type="radio" name="t-mic" value="phone"> Phone</label>
+        <label><input type="radio" name="t-mic" value="flow"> Wispr Flow on my laptop (I'll dictate with Flow)</label>
       </fieldset>
       <button class="btn btn-primary" id="t-start" type="button">Start</button>
       <p class="small">Tip: a quiet room helps. When the browser asks, allow the microphone.</p>
@@ -81,19 +82,34 @@ function renderCase(main) {
       <p class="tester-progress">${session.index + 1} of ${session.caseIds.length} · ${esc(STYLE_LABEL[kase.style] || kase.style)}</p>
       <p class="small">${who}</p>
       <p class="tester-script">${esc(kase.say)}</p>
+      ${session.mic === 'flow' ? `
+      <textarea id="t-flow" class="tester-flow" rows="3" placeholder="Click here, press your Wispr Flow shortcut and read the line above. Flow types it here."></textarea>` : ''}
       <div class="tester-actions">
-        <button class="btn btn-primary btn-voice" id="t-mic" type="button">🎙 Tap and read it aloud</button>
+        ${session.mic === 'flow'
+          ? '<button class="btn btn-primary" id="t-flow-done" type="button">Done reading</button>'
+          : '<button class="btn btn-primary btn-voice" id="t-mic" type="button">🎙 Tap and read it aloud</button>'}
         <button class="btn btn-ghost" id="t-skip" type="button">Skip</button>
       </div>
       <p class="tester-heard" id="t-heard"></p>
       <div id="t-result">${last ? resultHtml(last) : ''}</div>
     </section>`;
-  $('#t-mic').onclick = () => (listener ? stopListening() : startListening(kase));
+  const mic = $('#t-mic');
+  if (mic) mic.onclick = () => (listener ? stopListening() : startListening(kase));
+  const flowDone = $('#t-flow-done');
+  if (flowDone) {
+    $('#t-flow').focus();
+    flowDone.onclick = () => { const t = $('#t-flow').value.trim(); if (t) { recordReading(kase, t); $('#t-flow').value = ''; } };
+  }
   $('#t-skip').onclick = () => { stopListening(true); session.index += 1; save(); render(); };
   const next = $('#t-next');
   if (next) next.onclick = () => { session.index += 1; save(); render(); };
   const again = $('#t-again');
-  if (again) again.onclick = () => { $('#t-result').innerHTML = ''; startListening(kase); };
+  if (again) again.onclick = () => readAgain(kase);
+}
+
+function readAgain(kase) {
+  $('#t-result').innerHTML = '';
+  if (session.mic === 'flow') $('#t-flow')?.focus(); else startListening(kase);
 }
 
 function resultHtml(r) {
@@ -140,6 +156,11 @@ function finishReading(kase) {
   if (btn) { btn.textContent = '🎙 Tap and read it aloud'; btn.classList.remove('is-on'); }
   const transcript = `${heard.final} ${heard.interim}`.trim();
   if (!transcript || !btn) return;
+  recordReading(kase, transcript);
+}
+
+// One reading, from Chrome's speech recognition or typed into the box by Wispr Flow.
+function recordReading(kase, transcript) {
   const attempt = session.readings.filter((r) => r.caseId === kase.id).length + 1;
   const scored = scoreReading(kase, transcript);
   const reading = { caseId: kase.id, style: kase.style, attempt, transcript, ...scored, at: new Date().toISOString() };
@@ -148,7 +169,7 @@ function finishReading(kase) {
   $('#t-heard').textContent = '';
   $('#t-result').innerHTML = resultHtml(reading);
   $('#t-next').onclick = () => { session.index += 1; save(); render(); };
-  $('#t-again').onclick = () => { $('#t-result').innerHTML = ''; startListening(kase); };
+  $('#t-again').onclick = () => readAgain(kase);
 }
 
 // ---------- the end: Part B (tests in the app) and sending the results ----------
