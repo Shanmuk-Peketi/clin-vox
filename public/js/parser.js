@@ -869,6 +869,17 @@ const KNOWN_DIAGNOSES = ['viral fever', 'viral infection', 'urti', 'upper respir
 const KNOWN_DIAGNOSIS_RE = new RegExp(`(?:^|[;,.])\\s*((?:(?:acute|chronic|mild|suspected|seasonal)\\s+)?(?:${KNOWN_DIAGNOSES}))\\s*(?=[;,.]|$)`, 'i');
 const ADVICE_HINT = /\b(?:drink|water|fluids?|rest|avoid|alcohol|sharab|sharaab|daaru|smoking|driving|sun|dhoop|stop|steam|gargles?|diet|exercise|walk|sleep|salt|namak|uppu|sweets?|mithai|teepi|junk|cold drinks?|tea|coffee|chai|ghee|non[\s-]?veg|oily|spicy|fried|paani|pani|aaram|parhez|neellu|vishranti|warm|plenty|light food|soft diet|monitor|check sugar|check bp)\b/i;
 
+// A note: "Note: came with her son", "nurse notes allergic to penicillin", "doctor's note …", and नोट / नोट्स /
+// నోట్ / నోట్స్ as the app romanizes them ("note", "nots"). In a dictation the note is the speaker's words up to
+// the end of the sentence, or up to the next field said by name or a vital ("advice …", "BP …", "review …").
+const NOTE_LABEL = "(?:(?:the\\s+)?(?:nurse'?s?|nurses'|nars|doctor'?s?|daktar|doktar|my|clinic|important)\\s+)?(?:note|notes|nots)";
+const NOTE_STOP = '(?:advice|advise|salah|salaha|diagnosis|dx|vitals|bp|blood pressure|temperature|temp|pulse|weight|spo2|mobile|phone|review|follow ?up)';
+// Speech recognition rarely adds full stops, so a complaint with its duration ("fever for 2 days", "2 din se
+// bukhar") also ends the note.
+const NOTE_SYMPTOM = `(?:${SYMPTOMS.map(([, re]) => re.source).join('|')})`;
+const NOTE_COMPLAINT = `${NOTE_SYMPTOM}\\s+(?:(?:for|since|from)\\s+)?\\d|\\b\\d+\\s*(?:days?|din|rojulu|weeks?|hafte|months?)\\s+(?:se\\s+|nundi\\s+)?${NOTE_SYMPTOM}`;
+const NOTE_IN_DICTATION_RE = new RegExp(`\\b${NOTE_LABEL}(?:\\s+(?:down|that))?\\s*[:,-]?\\s+(.+?)\\s*(?=[.;!?।](?:\\s|$)|\\n|$|\\b${NOTE_STOP}\\b|${NOTE_COMPLAINT})`, 'gi');
+
 export function findFollowUp(text) {
   for (const re of FOLLOW_RES) {
     const m = text.match(re);
@@ -935,6 +946,7 @@ export function mergeRecords(base, extra) {
   out.medications = mergeDuplicateMedications([...baseMeds, ...(add.medications || [])]);
   out.advice = [...new Set([...(out.advice || []), ...(add.advice || [])])];
   if (add.followUpDays != null) out.followUpDays = add.followUpDays;
+  if (add.notes && !String(out.notes || '').includes(add.notes)) out.notes = out.notes ? `${out.notes}\n${add.notes}` : add.notes;
   return out;
 }
 
@@ -1048,7 +1060,7 @@ const REPLACED_TAIL_RE = /(?:^|[,;.])\s*(?:(?:no|nahi|nahin|nai|kaadu|kadu|(?:i'
  * expectName: false when the patient is already known (voice commands, "add more"), so the first
  * words ("advice drink water", "temperature 101") are never taken as a name.
  */
-export function parseTranscript(transcript, { expectName = true } = {}) {
+export function parseTranscript(transcript, { expectName = true, intake = false } = {}) {
   const record = emptyRecord();
   let text = normalizeText(transcript);
   if (!text) return record;
@@ -1058,6 +1070,16 @@ export function parseTranscript(transcript, { expectName = true } = {}) {
   if (phone) {
     record.patient.phone = normalizePhone(phone[1]);
     text = text.replace(phone[0], ' , ');
+  }
+
+  // A note goes to the Notes box (the nurse's notes are shown to the doctor). In a consultation only a note
+  // said before the first medicine counts, so "note: take after food" after a medicine stays with it on the
+  // printed prescription. An intake has no medicines, so its note may name one ("known asthmatic on salbutamol").
+  const firstMed = intake ? null : findMedicationMentions(text)[0];
+  const notesSaid = [...(firstMed ? text.slice(0, firstMed.index) : text).matchAll(NOTE_IN_DICTATION_RE)];
+  if (notesSaid.length) {
+    record.notes = notesSaid.map((n) => sentence(n[1])).filter(Boolean).join('\n');
+    for (const n of notesSaid.reverse()) text = `${text.slice(0, n.index)} ; ${text.slice(n.index + n[0].length)}`;
   }
 
   const fu = findFollowUp(text);
@@ -1268,8 +1290,9 @@ export function parseCommand(rawText, record) {
   // "advice come fasting for the blood test", "सलाह …", "సలహా …": always advice, whatever it says.
   const adv = t.match(/^(?:(?:give|add)\s+)?(?:advice|advise[sd]?|salaha|salah|suggestion)\s*(?:is|that|:|-)?\s+(.+)$/);
   if (adv) return { type: 'advice', text: adv[1].trim() };
-  // A note for the record: "note patient is a smoker", "नोट ...". Checked first so its text is not read as a command.
-  let m = t.match(/^(?:add\s+)?(?:a\s+)?notes?\s*(?:that|:|-)?\s+(.+)$/);
+  // A note for the record: "note patient is a smoker", "nurse notes …", "ClinVox, note …", "नोट ...".
+  // Checked first so its text is not read as a command.
+  let m = t.match(NOTE_COMMAND_RE);
   if (m) return { type: 'note', text: m[1].trim() };
   // "don't confirm", "do not save", "confirm mat karo", "confirm nahi", "confirm vaddu": never a confirm.
   if (NOT_CONFIRM_RE.test(t)) return { type: 'notConfirm' };
@@ -1437,6 +1460,25 @@ export function parseCommand(rawText, record) {
 // Indian speakers often say v as w ("clin wox", "clean works", "clean walks") and add a vowel ("kilinvox").
 const WAKE_WORD = '(?:(?:c|k|g)(?:i|a)?l(?:i|ee|ea|e)nn?(?:ic|a|i|ton|t)?\\s?(?:v|b|f|w)(?:o|a|aa|oo)(?:x|ks|cks|cs|kes|xes|rks|lks|rx|s)|kleenex|klenex|cleanex|kleenx)';
 const WAKE_RE = new RegExp(`^(?:(?:hey|hi|hello|ok|okay)\\s+)?${WAKE_WORD}(?![a-z])\\s*`);
+// A note said on the review screen: "note …", "nurse notes …", "add a note …", "add to the notes …", "write a
+// note …", "note down …", also after the wake word ("ClinVox, note …"): in hands-free the command microphone is
+// already open, but people still say "ClinVox" first.
+const NOTE_COMMAND_LEAD = `(?:(?:hey|hi|hello|ok|okay)\\s+)?(?:${WAKE_WORD}(?![a-z])[\\s,.:!-]*)?(?:(?:please|pls)\\s+)?(?:(?:add|write|put|make|take)\\s+(?:(?:a|an)\\s+)?(?:(?:to|in|into)\\s+(?:the\\s+)?)?)?(?:a\\s+)?${NOTE_LABEL}(?:\\s+(?:down|that))?\\s*[:,.-]?`;
+const NOTE_COMMAND_RE = new RegExp(`^${NOTE_COMMAND_LEAD}\\s+(.+)$`);
+const NOTE_LEAD_ONLY_RE = new RegExp(`^${NOTE_COMMAND_LEAD}$`);
+
+/**
+ * The words of a spoken note after its label, in the script they were said in:
+ * "ClinVox, nurse notes: allergic to penicillin" → "allergic to penicillin", "नोट्स पेनिसिलिन से एलर्जी" → "पेनिसिलिन से एलर्जी".
+ */
+export function noteWords(raw) {
+  const words = String(raw || '').trim().split(/\s+/);
+  let lead = 0;
+  for (let k = 1; k < words.length && k <= 8; k++) {
+    if (NOTE_LEAD_ONLY_RE.test(normalizeText(words.slice(0, k).join(' ')).toLowerCase().trim())) lead = k;
+  }
+  return words.slice(lead).join(' ');
+}
 const WAKE_LEAD_FILLER_RE = /^(?:please|pls|plz|kindly|ok|okay|ji)(?:\s+|$)/;
 const WAKE_TAIL_FILLER_RE = /(?:^|\s+)(?:please|pls|plz|ji|now|sir|madam|thanks|thank you|garu|andi)$/;
 const NEW_WORD = '(?:a\\s+)?(?:new|naya|nayi|nya|kotha|kotta|kottha|nyu)';
