@@ -302,8 +302,10 @@ const ADULT_WEIGHT = 40;
  */
 export function weightFromFindings(findings) {
   for (const f of Array.isArray(findings) ? findings : []) {
-    const m = String(f || '').match(/\b(?:weight|wt|wgt)\b\D{0,6}?(\d{1,3}(?:\.\d{1,2})?)\s*(?:kg|kgs|kilos?|kilograms?)?\b/i);
-    if (m && Number(m[1]) > 0 && Number(m[1]) < 250) return Number(m[1]);
+    const m = String(f || '').match(/\b(?:weight|wt|wgt)\b\D{0,6}?(\d{1,3}(?:\.\d{1,2})?)\s*(kg|kgs|kilos?|kilograms?|lbs?|pounds?)?\b/i);
+    // A weight typed in pounds ("Wt 40 lb") is converted, so a child's dose is checked against kg.
+    const kg = m && /^(?:lbs?|pounds?)$/i.test(m[2] || '') ? Math.round(Number(m[1]) * 0.45359237 * 10) / 10 : m ? Number(m[1]) : 0;
+    if (kg > 0 && kg < 250) return kg;
   }
   return null;
 }

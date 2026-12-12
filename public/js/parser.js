@@ -719,8 +719,14 @@ function detectFindings(clause) {
   if ((m = clause.match(new RegExp(`\\b(?:spo2|sp o2|oxygen|saturation)${VITAL_LINK}(\\d{2,3})\\b`, 'i')))) out.push(`SpO2 ${m[1]}%`);
   if ((m = clause.match(new RegExp(`\\b(?:pulse(?: rate)?|heart rate)${VITAL_LINK}(\\d{2,3})\\b`, 'i')))) out.push(`Pulse ${m[1]}/min`);
   if ((m = clause.match(new RegExp(`\\b(?:respiratory rate|resp rate|breathing rate|rr)${VITAL_LINK}(\\d{1,2})\\b`, 'i')))) out.push(`RR ${m[1]}/min`);
-  if ((m = clause.match(new RegExp(`\\b(?:weight|wt|vajan|vazan|baruvu)${VITAL_LINK}(\\d{1,3}(?:\\.\\d)?)\\s*(?:kg|kgs|kilo|kilos|kilograms?)?\\b`, 'i')))) out.push(`Weight ${m[1]} kg`);
-  if ((m = clause.match(new RegExp(`\\b(?:height|ht)${VITAL_LINK}(\\d{2,3}(?:\\.\\d)?)\\s*(?:cm|cms|centimet(?:er|re)s?)?\\b`, 'i'))) && Number(m[1]) >= 40) out.push(`Height ${m[1]} cm`);
+  // A weight in pounds is converted: "Weight 150 pounds" read as 150 kg would skew every child dose check.
+  if ((m = clause.match(new RegExp(`\\b(?:weight|wt|vajan|vazan|baruvu)${VITAL_LINK}(\\d{1,3}(?:\\.\\d)?)\\s*(?:lbs?|pounds?)\\b`, 'i')))) {
+    out.push(`Weight ${Math.round(Number(m[1]) * 0.45359237 * 10) / 10} kg (${m[1]} lb)`);
+  } else if ((m = clause.match(new RegExp(`\\b(?:weight|wt|vajan|vazan|baruvu)${VITAL_LINK}(\\d{1,3}(?:\\.\\d)?)\\s*(?:kg|kgs|kilo|kilos|kilograms?)?\\b`, 'i')))) out.push(`Weight ${m[1]} kg`);
+  // Height in feet and inches, as most patients say it ("5 feet 6 inches", "5 ft 6"), in cm.
+  if ((m = clause.match(new RegExp(`\\b(?:height|ht)${VITAL_LINK}([3-7])\\s*(?:feet|foot|ft)(?:\\s*(?:and\\s*)?(\\d{1,2})\\s*(?:inches|inch|in)?)?(?![\\d.])`, 'i'))) && !(Number(m[2]) > 11)) {
+    out.push(`Height ${Math.round(Number(m[1]) * 30.48 + Number(m[2] || 0) * 2.54)} cm (${m[1]} ft${m[2] ? ` ${m[2]} in` : ''})`);
+  } else if ((m = clause.match(new RegExp(`\\b(?:height|ht)${VITAL_LINK}(\\d{2,3}(?:\\.\\d)?)\\s*(?:cm|cms|centimet(?:er|re)s?)?\\b`, 'i'))) && Number(m[1]) >= 40) out.push(`Height ${m[1]} cm`);
   return out;
 }
 

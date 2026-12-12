@@ -503,6 +503,37 @@ export function recordAllergies(record) {
   return [...seen.values()];
 }
 
+/**
+ * Readings that cannot be right or are dangerous, most often a misheard number ("BP 80 by 130", "SpO2 980",
+ * "temperature 30"): a warning to check it, never a block.
+ */
+export function vitalWarnings(findings) {
+  const out = [];
+  for (const f of arr(findings).map(String)) {
+    let m;
+    if ((m = f.match(/^BP (\d{2,3})\/(\d{2,3})\b/))) {
+      const [s, d] = [Number(m[1]), Number(m[2])];
+      if (s <= d) out.push(`BP ${s}/${d}: the first number is usually the higher one. Check it`);
+      else if (s >= 180 || d >= 120) out.push(`BP ${s}/${d} is very high. Check it`);
+      else if (s < 90) out.push(`BP ${s}/${d} is low. Check it`);
+    } else if ((m = f.match(/^Pulse (\d+)\/min/)) && (Number(m[1]) < 40 || Number(m[1]) > 180)) {
+      out.push(`Pulse ${m[1]}/min: check it`);
+    } else if ((m = f.match(/^Temperature (\d+(?:\.\d+)?)°([CF])/))) {
+      const t = Number(m[1]);
+      if (m[2] === 'F' ? t < 95 || t > 105 : t < 35 || t > 40.5) out.push(`Temperature ${t}°${m[2]}: check it`);
+    } else if ((m = f.match(/^SpO2 (\d+)%/))) {
+      const s = Number(m[1]);
+      if (s > 100) out.push(`SpO2 ${s}% is not possible. Check it`);
+      else if (s < 90) out.push(`SpO2 ${s}% is low. Check it`);
+    } else if ((m = f.match(/^Blood sugar (\d+) mg\/dL/)) && (Number(m[1]) < 54 || Number(m[1]) > 400)) {
+      out.push(`Blood sugar ${m[1]} mg/dL: check it`);
+    } else if ((m = f.match(/^Weight (\d+(?:\.\d+)?) kg/)) && Number(m[1]) > 200) {
+      out.push(`Weight ${m[1]} kg: check it`);
+    }
+  }
+  return out;
+}
+
 const MG_PER_UNIT = { mg: 1, g: 1000, mcg: 0.001 };
 
 /**
@@ -599,6 +630,7 @@ export function validateRecord(record) {
   const p = record.patient || {};
   if (!str(p.name)) blocking.push({ field: 'patient.name', message: 'Patient name is missing', ask: 'What is the patient name?' });
   if (p.age == null || p.age === '') warnings.push({ field: 'patient.age', message: 'Age not given' });
+  for (const message of vitalWarnings(record.findings)) warnings.push({ field: 'findings', message });
   const meds = record.medications || [];
   // A child gets weight-based dose checks (weight from the vitals, else the usual weight for age).
   const child = childContext(p, record.findings);
