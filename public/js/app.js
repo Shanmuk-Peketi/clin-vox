@@ -1567,12 +1567,13 @@ function setPath(obj, path, value) {
 // Age: a number and a months/years choice. A baby's age (under 2, not whole years) is shown in months.
 function ageInputs(age) {
   const n = age == null || age === '' ? null : Number(age);
-  const months = n != null && n < 2 && !Number.isInteger(n);
-  const shown = n == null ? '' : months ? Math.round(n * 12) : n;
+  const days = n != null && n > 0 && n < 1 / 12;
+  const months = !days && n != null && n < 2 && !Number.isInteger(n);
+  const shown = n == null ? '' : days ? Math.round(n * 365) : months ? Math.round(n * 12) : n;
   return `<div class="f f-age"><label for="age-value">Age</label><div class="age-pair">
       <input id="age-value" data-path="patient.age" type="number" min="0" max="120" step="any" value="${shown}" aria-label="Age">
-      <select id="age-unit" data-path="patient.age" aria-label="Age in months or years">
-        <option value="years"${months ? '' : ' selected'}>years</option><option value="months"${months ? ' selected' : ''}>months</option>
+      <select id="age-unit" data-path="patient.age" aria-label="Age in years, months or days">
+        <option value="years"${months || days ? '' : ' selected'}>years</option><option value="months"${months ? ' selected' : ''}>months</option><option value="days"${days ? ' selected' : ''}>days</option>
       </select></div></div>`;
 }
 
@@ -1586,7 +1587,8 @@ function onFieldInput(e) {
   else if (path === 'patient.age') {
     // Age box + months/years: stored in years (6 months = 0.5).
     const n = $('#age-value')?.value ?? '';
-    value = n === '' ? null : (($('#age-unit')?.value === 'months') ? Math.round((Number(n) / 12) * 100) / 100 : Number(n));
+    const unit = $('#age-unit')?.value;
+    value = n === '' ? null : unit === 'months' ? Math.round((Number(n) / 12) * 100) / 100 : unit === 'days' ? Math.round((Number(n) / 365) * 1000) / 1000 : Number(n);
   }
   else if (el.type === 'number') value = el.value === '' ? null : Number(el.value);
   else value = el.value;

@@ -258,6 +258,8 @@ export function formatAge(age) {
   if (age == null || age === '') return '';
   const n = Number(age);
   if (!Number.isFinite(n)) return String(age);
+  // A newborn, under a month: in days ("10 days"), not "0 months".
+  if (n > 0 && n < 1 / 12) { const d = Math.round(n * 365); return `${d} day${d === 1 ? '' : 's'}`; }
   if (n < 2 && !Number.isInteger(n)) { const m = Math.round(n * 12); return `${m} month${m === 1 ? '' : 's'}`; }
   return n === 1 ? '1 yr' : `${n} yrs`;
 }

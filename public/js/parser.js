@@ -854,6 +854,12 @@ function detectSex(text) {
 }
 
 function extractName(clause, hasPrefix) {
+  // "Baby of Lakshmi" (a newborn is registered by the mother's name), "B/O Lakshmi", "baby girl of Lakshmi".
+  const babyOf = clause.replace(NAME_PREFIX, '').trim().match(/^(?:baby|b\/o|bo)\s+(?:(?:boy|girl)\s+)?of\s+(.+)$|^b\/o\s+(.+)$/i);
+  if (babyOf) {
+    const r = extractName(babyOf[1] || babyOf[2], true);
+    return { ...r, name: r.name ? `Baby of ${r.name}` : '' };
+  }
   let c = clause.replace(NAME_PREFIX, '').trim().replace(HONORIFIC_PRE, '');
   const tokens = c.split(/\s+/);
   const nameTokens = [];
@@ -888,12 +894,18 @@ function extractName(clause, hasPrefix) {
   } else if (restTokens[0] && /^\d{1,3}(?:\.\d)?$/.test(restTokens[0]) && Number(restTokens[0]) <= 120) {
     age = Number(restTokens.shift());
   }
-  return { name: titleCase(name), age, rest: restTokens.join(' ') };
+  // "K Srinivas" → "K. Srinivas": an initial keeps its full stop.
+  return { name: titleCase(name).replace(/\b([A-Z])\s(?=[A-Z])/g, '$1. '), age, rest: restTokens.join(' ') };
 }
 
 const IGNORABLE = /^(?:prescribe[ds]?|start(?:ed)?|give|given|rx|medicines?|medications?|advised|advice|plan|treatment|tab|tablets?|caps?|take|and|aur|so|ok|okay)$/i;
 
+// A newborn's age in days or weeks: "10 days old", "2 weeks old", "10 din ka". Stored in years (10 days = 0.027).
+const AGE_DAYS_RE = /\b(\d{1,2})\s*(days?|din|dino|weeks?|hafte|hafta)\s*(?:old|ka|ki|ke|baby|bachcha)\b/i;
+
 function parseHeader(header, expectName = true) {
+  // "K. Srinivas": the full stop after an initial does not end the clause (it would leave "K" as the name).
+  header = header.replace(/(^|[\s,])([a-z])\.(?=\s*(?:[a-z]{2,}\b|[a-z]\.))/gi, '$1$2 ');
   const patient = { name: '', age: null, sex: detectSex(header) };
   const complaints = [];
   const findings = [];
@@ -912,6 +924,13 @@ function parseHeader(header, expectName = true) {
           if (r.age != null && patient.age == null) patient.age = r.age;
           c = r.rest;
         }
+      }
+    }
+    if (patient.age == null) {
+      const dm = c.match(AGE_DAYS_RE);
+      if (dm) {
+        patient.age = Math.round((Number(dm[1]) * (/^(?:weeks?|hafte|hafta)$/i.test(dm[2]) ? 7 : 1) / 365) * 1000) / 1000;
+        c = c.replace(dm[0], ' ');
       }
     }
     if (patient.age == null) {
