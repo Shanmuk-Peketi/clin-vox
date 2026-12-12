@@ -1971,10 +1971,11 @@ function handleCommand(text, { quiet = false, cmd: given } = {}) {
       break;
     }
     case 'note': {
-      // Keep the doctor's own words (and script) for the note, not the romanized form.
-      const own = noteWords(text).trim() || cmd.text;
-      d.notes = d.notes ? `${d.notes}\n${own}` : own;
-      reply = 'Note added';
+      // Keep the doctor's own words (and script) for the note, not the romanized form. An allergy is kept as
+      // "Allergic to …", the form the allergy check reads.
+      const own = cmd.allergy ? cmd.text : (noteWords(text).trim() || cmd.text);
+      if (!String(d.notes || '').split('\n').includes(own)) d.notes = d.notes ? `${d.notes}\n${own}` : own;
+      reply = cmd.allergy ? `Noted: ${own}` : 'Note added';
       break;
     }
     case 'repeatLast': {
@@ -2039,6 +2040,19 @@ function handleCommand(text, { quiet = false, cmd: given } = {}) {
       break;
     }
     case 'setDuration': {
+      if (cmd.all) {
+        // "all for 5 days": every medicine except those to continue (a long-term medicine keeps going).
+        const set = [];
+        d.medications.forEach((x, i) => {
+          if (x.ongoing) return;
+          clearUnclear(`medications.${i}.durationDays`);
+          x.durationDays = cmd.days;
+          set.push(x.drug);
+        });
+        const kept = d.medications.filter((x) => x.ongoing).map((x) => x.drug);
+        reply = set.length ? `${set.join(', ')} for ${formatDays(cmd.days)}${kept.length ? `; ${kept.join(', ')} continued` : ''}` : 'Every medicine is to be continued';
+        break;
+      }
       const m = d.medications[cmd.index];
       clearUnclear(`medications.${cmd.index}.durationDays`);
       m.durationDays = cmd.days;
