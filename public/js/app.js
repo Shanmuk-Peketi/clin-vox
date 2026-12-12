@@ -6,6 +6,7 @@ import {
   emptyRecord, patientHistory, normalizePhone, pruneAcknowledgements, shiftAcknowledgements,
   formatAge, brandOf, useOf,
 } from './clinical.js';
+import { noteWords } from './parser.js';
 import {
   Listener, speak as speakNow, stopSpeaking, isSpeaking, recognitionsLive, recognitionSupported, synthesisSupported,
   speechErrorMessage, onDeviceStatus, installOnDevice, voiceStatus, speakSequence, chime,
@@ -1184,7 +1185,8 @@ async function runExtraction() {
   const btn = $('#btn-extract');
   if (btn) { btn.disabled = true; btn.textContent = 'Structuring…'; }
   state.extracting = true;
-  const { record, source, note } = await extract(text, { expectName: !(state.appendMode && state.draft?.patient?.name) }).finally(() => { state.extracting = false; });
+  const intake = state.appendMode && state.draft ? state.draft.kind === 'intake' : state.flow === 'intake';
+  const { record, source, note } = await extract(text, { expectName: !(state.appendMode && state.draft?.patient?.name), intake }).finally(() => { state.extracting = false; });
   if (state.serverDictated) record.dictatedWith = state.serverDictated;
   else if (state.settings.flowMode) record.dictatedWith = 'wispr-flow';
   state.serverDictated = null;
@@ -1342,7 +1344,7 @@ function applyFieldSpeech(target, raw) {
   }
   if (target === 'findings' || target === 'complaints') {
     const extra = parseTranscript(own, { expectName: false });
-    const add = { ...extra, medications: [], diagnosis: '', advice: [], followUpDays: null, patient: {} };
+    const add = { ...extra, medications: [], diagnosis: '', advice: [], followUpDays: null, patient: {}, notes: '' };
     if (target === 'findings') add.complaints = []; else add.findings = [];
     const got = target === 'findings' ? extra.findings : extra.complaints.map((c) => c.symptom);
     if (!got.length) {
@@ -1969,7 +1971,7 @@ function handleCommand(text, { quiet = false, cmd: given } = {}) {
     }
     case 'note': {
       // Keep the doctor's own words (and script) for the note, not the romanized form.
-      const own = text.replace(/^\s*(?:add\s+)?(?:a\s+)?(?:notes?|नोट|నోట్)\s*(?:that|:|-)?\s*/i, '').trim() || cmd.text;
+      const own = noteWords(text).trim() || cmd.text;
       d.notes = d.notes ? `${d.notes}\n${own}` : own;
       reply = 'Note added';
       break;
@@ -2095,7 +2097,7 @@ function handleCommand(text, { quiet = false, cmd: given } = {}) {
       // "diagnosis viral fever", "advice drink water", "cough for 3 days") and merge what it finds.
       // parseCommand asks instead ("Amoxicillin 7: milligrams or days?"): change nothing, ask the doctor.
       if (cmd.ask) { setCommandStatus(cmd.ask); speak(cmd.ask, { onEnd: maybeListenAgain }); return; }
-      const extra = parseTranscript(text, { expectName: false });
+      const extra = parseTranscript(text, { expectName: false, intake: d.kind === 'intake' });
       if (d.kind === 'intake') Object.assign(extra, { medications: [], diagnosis: '', advice: [], followUpDays: null });
       const p = extra.patient;
       const found = [
