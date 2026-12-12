@@ -6,7 +6,7 @@ import {
   emptyRecord, patientHistory, normalizePhone, pruneAcknowledgements, shiftAcknowledgements,
   formatAge, brandOf, useOf,
 } from './clinical.js';
-import { noteWords } from './parser.js';
+import { noteWords, complaintsFrom } from './parser.js';
 import {
   Listener, speak as speakNow, stopSpeaking, isSpeaking, recognitionsLive, recognitionSupported, synthesisSupported,
   speechErrorMessage, onDeviceStatus, installOnDevice, voiceStatus, speakSequence, chime,
@@ -1344,6 +1344,7 @@ function applyFieldSpeech(target, raw) {
   }
   if (target === 'findings' || target === 'complaints') {
     const extra = parseTranscript(own, { expectName: false });
+    if (target === 'complaints' && !extra.complaints.length) extra.complaints = complaintsFrom(own); // kept in the words said
     const add = { ...extra, medications: [], diagnosis: '', advice: [], followUpDays: null, patient: {}, notes: '' };
     if (target === 'findings') add.complaints = []; else add.findings = [];
     const got = target === 'findings' ? extra.findings : extra.complaints.map((c) => c.symptom);
@@ -2091,6 +2092,14 @@ function handleCommand(text, { quiet = false, cmd: given } = {}) {
       break;
     }
     case 'setName': d.patient.name = cmd.name; reply = `Name: ${cmd.name}`; break;
+    case 'addComplaint': {
+      // "add complaint shoulder and neck stiffness for 3 days": kept in the words said when not a known complaint.
+      const add = complaintsFrom(cmd.text);
+      if (!add.length) return handleCommand(text, { quiet, cmd: { type: 'unknown', ask: 'Which complaint? Say it after the word complaint.' } });
+      d.complaints = mergeRecords(d, { complaints: add }).complaints;
+      reply = `Complaint: ${add.map((c) => c.symptom + (c.durationDays != null ? ` (${formatDays(c.durationDays)})` : '')).join(', ')}`;
+      break;
+    }
     case 'removeFinding': {
       // "remove pulse": take that vital off the record, to say it again
       const key = cmd.label.toLowerCase();
