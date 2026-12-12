@@ -4,7 +4,7 @@ import {
   validateRecord, buildReadBack, buildRxText, sanitizeRecord, applyUnitAssumptions, applyRecordPatch, shiftFieldPaths,
   FREQUENCIES, UNITS, formatDose, formatFrequency, formatDuration, formatDays, formatDate, addDays,
   emptyRecord, patientHistory, normalizePhone, pruneAcknowledgements, shiftAcknowledgements,
-  formatAge, brandOf, useOf,
+  formatAge, brandOf, useOf, recordAllergies,
 } from './clinical.js';
 import { noteWords, complaintsFrom } from './parser.js';
 import {
@@ -1727,7 +1727,9 @@ function updateIssues() {
     const ok = !v.ok ? '' : d.kind === 'intake'
       ? `<div class="issue issue-ok">✔ Ready to send. ${v.warnings.length ? 'Check the warnings below, then say “Send”.' : 'Say “Send” or tap Send to doctor.'}</div>`
       : `<div class="issue issue-ok">✔ Ready to save. ${v.warnings.length ? 'Check the warnings below, then say “Save”.' : 'Say “Save” to send it to the nurse for printing.'}</div>`;
-    box.innerHTML = ok
+    // The allergies on record, always in view while the medicines are chosen (and on the printout).
+    const allergies = recordAllergies(d);
+    box.innerHTML = (allergies.length ? `<div class="issue issue-allergy">⚠ Allergic to: ${esc(allergies.join(', '))}</div>` : '') + ok
       + v.blocking.map((b) => (b.ack
         ? `<div class="issue issue-block issue-ack"><span>⚠ ${esc(b.message)}</span>${b.suggest ? `<button type="button" class="btn btn-sm ack-btn use-dose" data-use-dose="${b.medIndex}:${b.suggest.strength}">Use ${esc(b.suggest.strength)} mg</button>` : ''}<button type="button" class="btn btn-sm ack-btn" data-ack="${esc(b.key)}">I've checked</button></div>`
         : `<div class="issue issue-block">✖ ${esc(b.message)}</div>`)).join('')
@@ -2463,6 +2465,7 @@ function renderRx() {
         <div><strong>${esc(p.name || '—')}</strong>${p.age != null && p.age !== '' ? ` · ${esc(formatAge(p.age))}` : ''}${p.sex ? ` · ${esc(p.sex)}` : ''}</div>
         <div>${formatDate(when)} · ${timeOf(when)}</div>
       </div>
+      ${recordAllergies(rec).length ? `<p class="rx-allergy"><span class="rx-label">Allergies</span>⚠ ${esc(recordAllergies(rec).join(', '))}</p>` : ''}
       ${line('Complaints', (rec.complaints || []).map((c) => c.symptom + (c.durationDays ? ` (${formatDays(c.durationDays)})` : '')).join(', '))}
       ${line('Findings', (rec.findings || []).join(', '))}
       ${line('Diagnosis', rec.diagnosis)}

@@ -483,6 +483,26 @@ export function shiftAcknowledgements(acknowledged, index) {
 const MAX_PLAIN_DAYS = 180;
 
 // Safety checks. "blocking" issues keep the Confirm button disabled; "warnings" are highlighted.
+// Where a recorded allergy can be: the dictation (the nurse's intake too), the notes, findings, advice,
+// complaints and diagnosis.
+const allergyTexts = (record) => [
+  record.notes, record.diagnosis, record.transcript,
+  ...arr(record.findings), ...arr(record.advice), ...arr(record.complaints).map((c) => (typeof c === 'string' ? c : c?.symptom)),
+].filter((x) => typeof x === 'string' && x);
+
+/**
+ * What the patient is allergic to, as said ("penicillin", "sulfa drugs"), for the review screen and the printout:
+ * the same allergies the safety gate checks the medicines against.
+ */
+export function recordAllergies(record) {
+  const seen = new Map();
+  for (const a of findAllergies(allergyTexts(record || {}))) {
+    const k = a.text.toLowerCase();
+    if (!seen.has(k)) seen.set(k, a.text);
+  }
+  return [...seen.values()];
+}
+
 const MG_PER_UNIT = { mg: 1, g: 1000, mcg: 0.001 };
 
 /**
@@ -574,10 +594,7 @@ export function validateRecord(record) {
     if (acknowledged.has(issue.key)) warnings.push({ field: issue.field, medIndex: issue.medIndex, key: issue.key, acknowledged: true, message: `${issue.message} (confirmed by doctor)` });
     else toConfirm.push({ ...issue, ack: true });
   };
-  const allergies = findAllergies([
-    record.notes, record.diagnosis, record.transcript,
-    ...arr(record.findings), ...arr(record.advice), ...arr(record.complaints).map((c) => (typeof c === 'string' ? c : c?.symptom)),
-  ].filter((x) => typeof x === 'string' && x));
+  const allergies = findAllergies(allergyTexts(record));
   const uses = visitUses(record); // what the visit is about ('bp', 'sugar'…), for sound-alike drugs
   const p = record.patient || {};
   if (!str(p.name)) blocking.push({ field: 'patient.name', message: 'Patient name is missing', ask: 'What is the patient name?' });
@@ -803,6 +820,8 @@ export function buildRxText(record, settings = {}) {
   lines.push(`${settings.clinicName || 'Clinic'}: ${settings.doctorName || ''}${settings.registrationNo ? ` (Reg. ${settings.registrationNo})` : ''}`.trim());
   lines.push(`Date: ${formatDate(when)}`);
   lines.push(`Patient: ${p.name || '—'}${p.age != null && p.age !== '' ? `, ${formatAge(p.age)}` : ''}${p.sex ? `, ${p.sex}` : ''}`);
+  const allergies = recordAllergies(record);
+  if (allergies.length) lines.push(`Allergies: ${allergies.join(', ')}`);
   if (record.complaints?.length) lines.push(`Complaints: ${record.complaints.map((c) => c.symptom + (c.durationDays ? ` (${formatDays(c.durationDays)})` : '')).join(', ')}`);
   if (record.findings?.length) lines.push(`Findings: ${record.findings.join(', ')}`);
   if (record.diagnosis) lines.push(`Diagnosis: ${record.diagnosis}`);
