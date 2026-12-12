@@ -30,6 +30,17 @@ export const DOSE_LIMITS = {
   Olmesartan: { maxDaily: 40, unit: 'mg' }, // label: 20 mg once daily, max 40 mg/day
   Olanzapine: { maxDaily: 20, unit: 'mg' }, // label: 5-20 mg once daily
   Linagliptin: { maxDaily: 5, unit: 'mg' }, // label: 5 mg once daily
+  // The rest of the formulary, so a tenfold slip ("Amoxicillin 5000 mg") always needs the doctor's yes.
+  Amoxicillin: { maxDaily: 3000, unit: 'mg' }, // NFI/BNF: 250-500 mg every 8 h, up to 1 g every 8 h in severe infection
+  // The tablet strength (amoxicillin + clavulanic acid, "625"): 625 mg every 8 h or 1 g every 12 h.
+  'Amoxicillin + Clavulanic acid': { maxDaily: 3000, unit: 'mg' },
+  Azithromycin: { maxDaily: 1000, unit: 'mg' }, // NFI: 500 mg once daily for 3 days; enteric fever up to 1 g/day
+  Doxycycline: { maxDaily: 200, unit: 'mg' }, // NFI/BNF: 200 mg on day 1, then 100-200 mg daily
+  Metronidazole: { maxDaily: 2400, unit: 'mg' }, // NFI/BNF: 400 mg every 8 h; amoebic dysentery 800 mg every 8 h
+  Salbutamol: { maxDaily: 32, unit: 'mg' }, // BNF (oral): 2-4 mg 3-4 times daily, max 8 mg four times daily
+  Clonidine: { maxDaily: 2.4, unit: 'mg' }, // label (hypertension): 0.1-0.3 mg twice daily, max 2.4 mg/day
+  Hydroxyzine: { maxDaily: 100, unit: 'mg' }, // BNF: 25 mg up to 3-4 times daily, max 100 mg/day
+  Hydralazine: { maxDaily: 300, unit: 'mg' }, // label (hypertension): up to 300 mg/day in divided doses
   // Vitamin D3 60,000 IU is a weekly (or single loading) dose in Indian practice, never daily.
   'Vitamin D3': { unit: 'IU', frequencies: ['once weekly', 'once (stat)'] },
 };

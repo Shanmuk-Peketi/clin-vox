@@ -2,7 +2,10 @@
 // Pure functions only (no DOM), so the same code runs in the browser, the server and the tests.
 // The formulary is a small prototype list of common Indian OPD medicines, not a drug database.
 
-import { maxDoseIssue, frequencyIssue, findAllergies, allergyConflict, childContext, childDoseIssue } from './limits.js';
+import {
+  maxDoseIssue, frequencyIssue, findAllergies, allergyConflict, childContext, childDoseIssue,
+  dosesPerDay, tabletsPerDose, DOSE_LIMITS, ALLERGY_CLASSES,
+} from './limits.js';
 import { romanizeIndic } from './translit.js';
 
 export const FORMULARY = [
@@ -52,6 +55,19 @@ export const FORMULARY = [
   { name: 'Telmisartan + Amlodipine', aliases: ['telma am', 'telma-am', 'telmisartan amlodipine', 'telmisartan with amlodipine'], strengths: [40, 80], unit: 'mg' },
   { name: 'ORS', aliases: ['ors', 'oral rehydration solution', 'electral'], strengths: [], unit: 'sachet', noStrength: true },
 ];
+
+// What a combination brand holds, in mg per tablet, for each strength the doctor says (the first medicine's,
+// as on the strip: "Combiflam 400" is ibuprofen 400 mg + paracetamol 325 mg). Used to catch the same medicine
+// in two products ("Dolo 650" and "Combiflam") and its total a day across them.
+export const COMBINATIONS = {
+  'Ibuprofen + Paracetamol': { 400: { Ibuprofen: 400, Paracetamol: 325 } }, // Combiflam
+  'Pantoprazole + Domperidone': { 40: { Pantoprazole: 40, Domperidone: 10 } }, // Pan D
+  'Pantoprazole + Domperidone SR': { 40: { Pantoprazole: 40, Domperidone: 30 } }, // Pan DSR
+  'Montelukast + Levocetirizine': { 10: { Montelukast: 10, Levocetirizine: 5 }, 4: { Montelukast: 4, Levocetirizine: 2.5 } }, // Montair LC, LC Kid
+  'Telmisartan + Hydrochlorothiazide': { 40: { Telmisartan: 40, Hydrochlorothiazide: 12.5 }, 80: { Telmisartan: 80, Hydrochlorothiazide: 12.5 } }, // Telma H
+  'Telmisartan + Amlodipine': { 40: { Telmisartan: 40, Amlodipine: 5 }, 80: { Telmisartan: 80, Amlodipine: 5 } }, // Telma AM
+  'Amoxicillin + Clavulanic acid': { 375: { Amoxicillin: 250, 'Clavulanic acid': 125 }, 625: { Amoxicillin: 500, 'Clavulanic acid': 125 }, 1000: { Amoxicillin: 875, 'Clavulanic acid': 125 } }, // Augmentin
+};
 
 // Look-alike / sound-alike pairs that a busy doctor (or a speech engine) can confuse.
 export const SOUND_ALIKE = [
@@ -467,6 +483,86 @@ export function shiftAcknowledgements(acknowledged, index) {
 const MAX_PLAIN_DAYS = 180;
 
 // Safety checks. "blocking" issues keep the Confirm button disabled; "warnings" are highlighted.
+const MG_PER_UNIT = { mg: 1, g: 1000, mcg: 0.001 };
+
+/**
+ * The medicines one prescribed item holds, in mg per tablet: {Paracetamol: 650} for "Dolo 650",
+ * {Ibuprofen: 400, Paracetamol: 325} for "Combiflam". An amount is null when it is not known
+ * (no strength, a unit that is not a weight, or a combination strength not in COMBINATIONS).
+ */
+export function ingredientsOf(m) {
+  const entry = findFormularyEntry(m?.drug);
+  const name = entry ? entry.name : str(m?.drug);
+  if (!name) return {};
+  const strength = Number(m?.strength);
+  const mg = strength > 0 && MG_PER_UNIT[m?.unit] ? strength * MG_PER_UNIT[m.unit] : null;
+  const combo = COMBINATIONS[name];
+  if (combo) return { ...(mg != null && combo[mg] ? combo[mg] : Object.fromEntries(name.split(' + ').map((x) => [x.replace(/ SR$/, ''), null]))) };
+  return { [name]: mg };
+}
+
+const NSAID_RE = ALLERGY_CLASSES.find((c) => c.key === 'nsaid').drug;
+const label = (m) => { const b = brandOf(m); return b && b.toLowerCase() !== str(m.drug).toLowerCase() ? `${b} (${m.drug})` : str(m.drug); };
+const sayLabel = (m) => brandOf(m) || str(m.drug);
+
+/**
+ * Checks across the medicines, each to be confirmed by the doctor, on the later medicine:
+ * the same medicine inside two products ("Dolo 650" and "Combiflam" both hold paracetamol), its total a day
+ * across them above the usual maximum, and two different NSAIDs together (stomach bleeding, kidney injury).
+ * The same product twice is the 'duplicate' check in validateRecord.
+ */
+function acrossMedicines(meds) {
+  const issues = [];
+  const holders = new Map(); // ingredient -> [{ i, mgPerDay }]
+  meds.forEach((m, i) => {
+    if (!str(m?.drug)) return;
+    const perDay = (dosesPerDay(m) || 0) * tabletsPerDose(m.instructions);
+    for (const [ing, mg] of Object.entries(ingredientsOf(m))) {
+      if (!holders.has(ing)) holders.set(ing, []);
+      holders.get(ing).push({ i, mgPerDay: mg != null && perDay > 0 ? mg * perDay : null });
+    }
+  });
+  for (const [ing, list] of holders) {
+    const products = new Set(list.map(({ i }) => str(meds[i].drug).toLowerCase()));
+    if (list.length < 2 || products.size < 2) continue;
+    const later = list[list.length - 1].i;
+    const m = meds[later];
+    const others = list.slice(0, -1).map(({ i }) => meds[i]);
+    const field = `med.${later}.drug`;
+    issues.push({
+      field, medIndex: later, key: ackKey('samedrug', later, m.drug),
+      message: `${ing} is in both ${others.map(label).join(' and ')} and ${label(m)}: check both orders`,
+      ask: `${ing} is in both ${others.map(sayLabel).join(' and ')} and ${sayLabel(m)}. Say yes to keep both, or remove one.`,
+    });
+    const limit = DOSE_LIMITS[ing];
+    if (limit?.maxDaily && limit.unit === 'mg' && list.every((x) => x.mgPerDay != null)) {
+      const total = list.reduce((a, x) => a + x.mgPerDay, 0);
+      if (total > limit.maxDaily + 1e-9 && list.every((x) => x.mgPerDay <= limit.maxDaily + 1e-9)) {
+        const grams = total >= 1000 ? `${Math.round(total / 10) / 100} grams` : `${Math.round(total)} milligrams`;
+        issues.push({
+          field: `med.${later}.strength`, medIndex: later, key: ackKey('totaldose', later, m.drug),
+          message: `${ing} from ${[...others, m].map(label).join(' and ')} is ${Math.round(total)} mg/day, above the usual maximum of ${limit.maxDaily} mg/day`,
+          ask: `Together, ${[...others, m].map(sayLabel).join(' and ')} give ${grams} of ${ing.toLowerCase()} a day, above the usual maximum. Say yes to keep it, or change a dose.`,
+        });
+      }
+    }
+  }
+  // Two different NSAIDs (the same one twice is the check above).
+  const nsaids = [];
+  meds.forEach((m, i) => { for (const ing of Object.keys(ingredientsOf(m))) if (NSAID_RE.test(ing) && !nsaids.some((x) => x.ing === ing)) nsaids.push({ ing, i }); });
+  const pair = nsaids.find((x) => x.i !== nsaids[0]?.i);
+  if (nsaids.length >= 2 && pair) {
+    const first = nsaids[0];
+    const m = meds[pair.i];
+    issues.push({
+      field: `med.${pair.i}.drug`, medIndex: pair.i, key: ackKey('nsaids', pair.i, m.drug),
+      message: `Two NSAIDs: ${first.ing} (${label(meds[first.i])}) and ${pair.ing} (${label(m)}) together raise the risk of stomach bleeding and kidney injury`,
+      ask: `${first.ing} and ${pair.ing} are both NSAID pain medicines. Together they raise the risk of stomach bleeding. Say yes to keep both, or remove one.`,
+    });
+  }
+  return issues;
+}
+
 // Blocking issues that the doctor can confirm carry {ack: true, key} and come after the real gaps
 // (missing strength, duration...), which no confirmation can clear.
 export function validateRecord(record) {
@@ -598,6 +694,7 @@ export function validateRecord(record) {
       confirm({ field: drugField, medIndex: i, key: ackKey('duplicate', i, m.drug), message: `${name} is on the prescription twice: check both orders`, ask: `${name} is on the prescription twice. Say yes to keep both, or remove one.` });
     }
   });
+  for (const issue of acrossMedicines(meds)) confirm(issue);
   blocking.push(...toConfirm);
   return { ok: blocking.length === 0, blocking, warnings };
 }
