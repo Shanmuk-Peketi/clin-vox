@@ -195,7 +195,7 @@ export const FREQUENCIES = [
   'at bedtime', 'once weekly', 'as needed (SOS)', 'after every episode', 'once (stat)',
 ];
 
-export const UNITS = ['mg', 'mcg', 'g', 'ml', 'IU', 'sachet', 'tablet', 'puffs'];
+export const UNITS = ['mg', 'mcg', 'g', 'ml', 'IU', 'sachet', 'tablet', 'puffs', 'drops'];
 
 export function findFormularyEntry(name) {
   if (!name) return null;
@@ -223,6 +223,7 @@ export function normalizeUnit(u) {
   if (/^sachets?$/.test(s)) return 'sachet';
   if (/^(tablets?|tabs?)$/.test(s)) return 'tablet';
   if (/^puffs?$/.test(s)) return 'puffs';
+  if (/^drops?$/.test(s)) return 'drops';
   return s;
 }
 
@@ -647,7 +648,8 @@ export function validateRecord(record) {
   meds.forEach((m, i) => {
     const name = m.drug || `Medicine ${i + 1}`;
     const entry = findFormularyEntry(m.drug);
-    const needsStrength = !(entry && entry.noStrength);
+    // A gel or ointment ("apply locally") has no strength to say.
+    const needsStrength = !(entry && entry.noStrength) && !/\bapply locally\b/.test(str(m.instructions));
     if (!str(m.drug)) blocking.push({ field: `med.${i}.drug`, medIndex: i, message: `Medicine ${i + 1}: name missing`, ask: `Which medicine is number ${i + 1}?` });
     if (needsStrength && (m.strength == null || m.strength === '')) {
       blocking.push({ field: `med.${i}.strength`, medIndex: i, message: `${name}: strength missing`, ask: `What strength for ${name}?` });

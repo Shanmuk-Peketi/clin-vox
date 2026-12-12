@@ -28,6 +28,18 @@ const T = {
     'after every episode': { en: 'after every episode', hi: 'हर बार तकलीफ़ होने के बाद', te: 'ప్రతిసారి ఇబ్బంది అయిన తర్వాత' },
     'once (stat)': { en: 'one dose, now', hi: 'अभी एक खुराक', te: 'ఇప్పుడు ఒక డోసు' },
   },
+  // How it is given, when it is not swallowed, and a taper: said in the patient's language.
+  forms: [
+    { re: /\beye drops\b/i, en: 'in the eye', hi: 'आँख में डालें', te: 'కంటిలో వేయండి' },
+    { re: /\bear drops\b/i, en: 'in the ear', hi: 'कान में डालें', te: 'చెవిలో వేయండి' },
+    { re: /\bin the nose\b/i, en: 'in the nose', hi: 'नाक में डालें', te: 'ముక్కులో వేయండి' },
+    { re: /\bapply locally\b/i, en: 'apply on the skin', hi: 'त्वचा पर लगाएँ', te: 'చర్మంపై రాయండి' },
+    { re: /\binhaler\b/i, en: 'with the inhaler', hi: 'इनहेलर से', te: 'ఇన్హేలర్‌తో' },
+    { re: /\bnebulisation\b/i, en: 'by nebuliser', hi: 'नेबुलाइज़र से', te: 'నెబ్యులైజర్‌తో' },
+    { re: /\bunder the tongue\b/i, en: 'under the tongue', hi: 'जीभ के नीचे रखें', te: 'నాలుక కింద ఉంచండి' },
+    { re: /\binjection\b/i, en: 'injection', hi: 'इंजेक्शन', te: 'ఇంజెక్షన్' },
+    { after: true, re: /\bthen taper as advised\b/i, en: 'then reduce slowly, as the doctor told you', hi: 'फिर डॉक्टर के बताए अनुसार धीरे-धीरे कम करें', te: 'తర్వాత డాక్టర్ చెప్పినట్లు నెమ్మదిగా తగ్గించండి' },
+  ],
   timing: [
     { re: /after (?:food|meals?)|khane ke baad|bhojanam tarvata/i, en: 'after food', hi: 'खाने के बाद', te: 'భోజనం తర్వాత' },
     { re: /before (?:food|meals?)|khane se pehle|bhojananiki mundu/i, en: 'before food', hi: 'खाने से पहले', te: 'భోజనానికి ముందు' },
@@ -107,15 +119,20 @@ export function medicineSentence(m, lang) {
   // Half a tablet, two tablets: said in the patient's language, or "three times a day" means a whole tablet.
   const each = TABLET_UNITS.has(m.unit || '') ? tabletsPerDose(ins) : 1;
   if (each !== 1) parts.push(T.perDose[lang](each));
+  const forms = T.forms.filter((x) => x.re.test(ins));
+  for (const x of forms) if (!x.after) parts.push(x[lang]);
   const timing = T.timing.find((t) => t.re.test(ins));
   if (timing) parts.push(timing[lang]);
-  // Anything else the doctor said is kept as said, never machine-translated (and never dropped).
-  let rest = ins.replace(PER_DOSE_TEXT_RE, ' ');
+  // Anything else the doctor said is kept as said, never machine-translated (and never dropped). IV / IM and
+  // a dose per kg are for the nurse and the pharmacist (printed), not words for the patient.
+  let rest = ins.replace(PER_DOSE_TEXT_RE, ' ').replace(/\b(?:IV|IM)\b|\b\d+(?:\.\d+)? mg\/kg per dose\b/g, ' ');
+  for (const x of forms) rest = rest.replace(new RegExp(x.re.source, 'gi'), ' ');
   if (timing) rest = rest.replace(new RegExp(timing.re.source, 'gi'), ' ');
   rest = rest.split(/[,;]/).map((x) => x.trim()).filter(Boolean).join(', ');
   if (rest) parts.push(rest);
   if (m.durationDays) parts.push(T.days[lang](m.durationDays));
   else if (m.ongoing) parts.push(T.ongoing[lang]);
+  for (const x of forms) if (x.after) parts.push(x[lang]); // the taper comes after how long
   const end = lang === 'hi' ? '।' : '.';
   return `${name}${dose}${why ? `, ${why}` : ''}${parts.length ? `: ${parts.join(', ')}` : ''}${end}`;
 }

@@ -181,6 +181,9 @@ export function normalizeText(input) {
     return /^[6-9]\d{9}$/.test(ds.join('')) ? ` ${ds.join('')}` : m;
   });
   t = bpWords(t);
+  // A count before "times" is never part of the dose: "six fifty three times a day" is 650 three times a day
+  // (not 59), "five hundred three times a day" is 500 (not 503), "two fifty two times" is 250 twice (not 54).
+  t = t.replace(/\b(one|two|three|four|five|six)(\s+times?\b)/gi, (m, n, rest) => `${EN_UNITS[n.toLowerCase()]}${rest}`);
   t = t.replace(EN_NUMBER_RE, (m) => String(wordsToNumber(m)));
   t = bpDigits(t);
   // Phone digits said in groups ("98 76 54 32 10", "9 8 7 6 5 4 3 2 1 0"): one 10-digit number.
@@ -208,13 +211,14 @@ export function normalizeText(input) {
 // ---------- medicine attributes ----------
 const FREQ_RULES = [
   { re: /\b(?:after every (?:episode|loose (?:motion|stool)|vomit(?:ing)?|stool)|har (?:baar|dast|ulti) ke baad)\b/i, out: { frequency: 'after every episode', asNeeded: true } },
-  { re: /\b(?:once (?:a|per) week|once in an? week|once weekly|weekly|hafte mein ek baar|hafte mein 1 baar|1 hafte mein 1 baar|vaaraniki okasari)\b/i, out: { frequency: 'once weekly' } },
+  { re: /\b(?:once (?:a|per) week|once in an? week|once weekly|weekly|(?:one|1) time (?:a|per|in an?) week|hafte mein ek baar|hafte mein 1 baar|1 hafte mein 1 baar|vaaraniki okasari)\b/i, out: { frequency: 'once weekly' } },
   { re: /\b(?:sos|s\.o\.s|esaoes|esoes|prn|as needed|as required|when needed|if needed|when required|if required|whenever needed|zaroorat (?:ho )?(?:to|par)|zarurat (?:ho )?(?:to|par)|avasaram (?:aite|ayite)|avasaramaite|(?:when|if) (?:there is |he has |she has |having )?(?:fever|pain|headache)|(?:bukhar|bukhaar|dard|jwaram|noppi) (?:ho to|ho tab|aaye to|aane par|vaste|unte|vasthe))\b/i, out: { asNeeded: true } },
-  { re: /\b(?:qid|q\.i\.d|qds|four times(?: a| per)? day|four times daily|4 times(?: a| per)? day|4 times daily|4 (?:baar|bar|sarlu|sarle|sarla)|every 6 hours|6 hourly|q6h)\b/i, out: { frequency: 'four times daily' } },
-  { re: /\b(?:every 8 hours|8 hourly|q8h|tds|t\.d\.s|tid|t\.i\.d|thrice(?: a day| daily)?|three times(?: a| per)? day|three times daily|3 times(?: a| per)? day|3 times daily|3 (?:baar|bar|sarlu|sarle|sarla)|subah[\s,-]+(?:(?:aur|and)\s+)?dopahar[\s,-]+(?:(?:aur|and)\s+)?(?:shaam|sham|raat)|morning,? afternoon,? (?:and )?(?:night|evening)|udayam[\s,-]+madhyahnam[\s,-]+(?:mariyu\s+)?(?:raatri|ratri|sayantram))\b/i, out: { frequency: 'three times daily' } },
-  { re: /\b(?:every 12 hours|12 hourly|q12h|bd|b\.d|bid|b\.i\.d|twice(?: a day| daily)?|two times(?: a| per)? day|2 times(?: a| per)? day|2 times daily|2 (?:baar|bar|sarlu|sarle|sarla)|morning and (?:night|evening)|subah[\s,-]+(?:(?:aur|and|or)\s+)?(?:shaam|sham|raat)|(?:udayam|podduna)[\s,-]+(?:(?:mariyu|and)\s+)?(?:sayantram|saayantram|raatri|ratri))\b/i, out: { frequency: 'twice daily' } },
+  // A bare "3 times" ("after food 3 times for 2 weeks") is a day's count, never "3 times a week".
+  { re: /\b(?:qid|q\.i\.d|qds|four times(?: a| per)? day|four times daily|4 times(?: a| per)? day|4 times daily|4 (?:baar|bar|sarlu|sarle|sarla)|every 6 hours|6 hourly|q6h|4 times(?! (?:a|per|in an?|every) (?:weeks?|months?)\b))\b/i, out: { frequency: 'four times daily' } },
+  { re: /\b(?:every 8 hours|8 hourly|q8h|tds|t\.d\.s|tid|t\.i\.d|thrice(?: a day| daily)?|three times(?: a| per)? day|three times daily|3 times(?: a| per)? day|3 times daily|3 (?:baar|bar|sarlu|sarle|sarla)|subah[\s,-]+(?:(?:aur|and)\s+)?dopahar[\s,-]+(?:(?:aur|and)\s+)?(?:shaam|sham|raat)|morning,? afternoon,? (?:and )?(?:night|evening)|udayam[\s,-]+madhyahnam[\s,-]+(?:mariyu\s+)?(?:raatri|ratri|sayantram)|3 times(?! (?:a|per|in an?|every) (?:weeks?|months?)\b))\b/i, out: { frequency: 'three times daily' } },
+  { re: /\b(?:every 12 hours|12 hourly|q12h|bd|b\.d|bid|b\.i\.d|twice(?: a day| daily)?|two times(?: a| per)? day|2 times(?: a| per)? day|2 times daily|2 (?:baar|bar|sarlu|sarle|sarla)|morning and (?:night|evening)|subah[\s,-]+(?:(?:aur|and|or)\s+)?(?:shaam|sham|raat)|(?:udayam|podduna)[\s,-]+(?:(?:mariyu|and)\s+)?(?:sayantram|saayantram|raatri|ratri)|2 times(?! (?:a|per|in an?|every) (?:weeks?|months?)\b))\b/i, out: { frequency: 'twice daily' } },
   { re: /\b(?:hs|h\.s|at bed ?time|bed ?time|at night|raat ko|raatri|rathri|rathiri|ratri|ratri ki|raatriki|once at night)\b/i, out: { frequency: 'at bedtime' } },
-  { re: /\b(?:every 24 hours|24 hourly|q24h|od|o\.d|once(?: a| per)? day|once daily|daily once|one time(?: a| per)? day|1 (?:baar|bar|sarlu)|roju okasari|okasari|once|daily)\b/i, out: { frequency: 'once daily' } },
+  { re: /\b(?:every 24 hours|24 hourly|q24h|od|o\.d|once(?: a| per)? day|once daily|daily once|(?:one|1) time(?: a| per)? day|1 (?:baar|bar|sarlu)|roju okasari|okasari|once|daily)\b/i, out: { frequency: 'once daily' } },
   { re: /\b(?:stat|immediately)\b/i, out: { frequency: 'once (stat)' } },
 ];
 
@@ -224,7 +228,25 @@ const INSTR_RULES = [
   { re: /\b(?:after every (?:episode|loose (?:motion|stool)|vomit(?:ing)?|stool)|har (?:baar|dast|ulti) ke baad)\b/i, text: 'after every episode' },
   { re: /\b(?:in the morning|every morning|morning|subah|subha|udayam|podduna|poddunne)\b/i, text: 'in the morning' },
   { re: /\b(?:in the evening|every evening|evening|shaam|sham|sayantram|saayantram)\b/i, text: 'in the evening' },
+  // "… for 5 days, then taper": the taper is part of the order (a steroid stopped at once can harm).
+  { re: /\b(?:then taper(?:ed)?(?: off)?|and taper(?: off)?|taper(?:ing)? (?:off|down|the dose)|then (?:reduce|decrease) (?:gradually|slowly)|gradually (?:reduce|taper))\b/i, text: 'then taper as advised' },
+  // How it is given, when it is not swallowed: printed with the medicine, so "Pantoprazole 40 mg IV" is never
+  // read as a tablet, and eye drops or a gel are never asked for a strength in mg.
+  { re: /\b(?:inj|injection|injectable)\b/i, text: 'injection' },
+  { re: /\b(?:iv|i\.v|intravenous(?:ly)?)\b/i, text: 'IV' },
+  { re: /\b(?:i\.m|intramuscular(?:ly)?)\b|(?<=\b(?:inj|injection)\b.*)\bim\b/i, text: 'IM' },
+  { re: /\b(?:eye ?drops?|in (?:the |both |each )?eyes?)\b/i, text: 'eye drops' },
+  { re: /\b(?:ear ?drops?|in (?:the |both |each )?ears?)\b/i, text: 'ear drops' },
+  { re: /\b(?:nasal (?:drops?|spray)|nose drops?|in (?:the |both |each )?(?:nose|nostrils?))\b/i, text: 'in the nose' },
+  { re: /\b(?:gel|ointment|oint|cream|lotion|apply (?:locally|on the (?:skin|affected (?:area|part)))|local application)\b/i, text: 'apply locally' },
+  { re: /\b(?:inhaler|inhalation|rotacaps?)\b/i, text: 'inhaler' },
+  { re: /\b(?:nebuli[sz]ation|nebuli[sz]e)\b/i, text: 'nebulisation' },
+  { re: /\b(?:sublingual(?:ly)?|under the tongue)\b/i, text: 'under the tongue' },
 ];
+// A dose per kg ("15 mg/kg", "10 mg per kilo"): never a strength of 15 mg. The doctor is asked for the dose in mg.
+const PER_KG_RE = /(\d+(?:\.\d+)?)\s*(?:mg|milligrams?)\s*(?:\/|per|a)\s*(?:kg|kgs|kilo|kilos|kilograms?)\b(?:\s*(?:\/|per|a)\s*day)?/i;
+// One time of day said and no frequency ("Pan 40 before breakfast", "Telma 40 morning"): once a day.
+const ONCE_A_DAY_TIME_RE = /\b(?:in the morning|every morning|morning|subah|udayam|podduna|in the evening|every evening|evening|before breakfast|after breakfast|before lunch|after lunch|before dinner|after dinner)\b/i;
 
 // "Dolo 650 din mein 3 baar" (Hindi "3 times a day") and "Dolo 650 roju 3 sarlu / roju okasari" (Telugu
 // "daily"): the day word belongs to the frequency, so the number before it is the strength, never a duration.
@@ -236,7 +258,7 @@ const DURATION_RE = new RegExp(`(?:\\b(?:for|x|into|till|upto|up to)\\s*)?(\\d+(
 const DURATION_RE_G = new RegExp(DURATION_RE.source, 'gi');
 const COUNT_RE_G = new RegExp(`\\d+\\s*(?:${COUNT_UNITS})\\b`, 'gi');
 const ONGOING_RE = /\b(?:continue|continued|continuing|jaari|jari|ongoing|long[\s-]?term|life ?long|till next visit|until (?:next )?review|till review|regularly)\b/i;
-const STRENGTH_RE = /(?<![\w.])(\d+(?:\.\d+)?)\s*(mg|milligrams?|mcg|micrograms?|µg|gm|grams?|g|ml|millilit(?:re|er)s?|iu|units?|puffs?)?(?![\w.])/gi;
+const STRENGTH_RE = /(?<![\w.])(\d+(?:\.\d+)?)\s*(mg|milligrams?|mcg|micrograms?|µg|gm|grams?|g|ml|millilit(?:re|er)s?|iu|units?|puffs?|drops?)?(?![\w.])/gi;
 const FREQ_BY_COUNT = { 1: 'once daily', 2: 'twice daily', 3: 'three times daily', 4: 'four times daily' };
 
 // Dosing patterns: 1-0-1, 1-1-1-1, and halves (1/2-0-1/2, ½-0-½). Anything else that looks like a
@@ -335,7 +357,8 @@ function addInstruction(med, text) {
 const AMBIGUOUS_DOSE_RE = /(?<![\w.:])(?:\d{1,2}:\d{2}|[1-9]\d?\.\d0|[1-9]\s+[1-9]0(?=\s*(?:mg|mcg|ml|gm|g|iu)\b))(?![\w.:])\s*(mg|mcg|ml|gm|g|iu)?\b/gi;
 
 function pickStrength(text) {
-  const cleaned = text.replace(DURATION_RE_G, ' ').replace(COUNT_RE_G, ' ');
+  // "every 6 hours", "6 hourly", "q6h" are how often, never a strength of 6.
+  const cleaned = text.replace(DURATION_RE_G, ' ').replace(COUNT_RE_G, ' ').replace(/\b(?:every|q)\s*\d+\s*(?:hours?|hrs?|h)\b|\b\d+\s*hourly\b/gi, ' ');
   const hits = [];
   let rest = cleaned;
   for (const m of cleaned.matchAll(new RegExp(AMBIGUOUS_DOSE_RE.source, 'gi'))) {
@@ -410,6 +433,13 @@ export function parseMedication(entry, spoken, segment) {
     return ' '.repeat(all.length);
   });
 
+  // "15 mg/kg": a dose per kg, kept as said for the doctor to work out; never a strength of 15 mg.
+  const perKg = work.match(PER_KG_RE);
+  if (perKg) {
+    addInstruction(med, `${perKg[1]} mg/kg per dose`);
+    work = blank(work, perKg.index, perKg.index + perKg[0].length);
+  }
+
   // Tablets per dose. Numbers above 4 stay as they are ("Dolo 650 tab" is a strength).
   const counts = [];
   let dayFreq = '';
@@ -471,7 +501,12 @@ export function parseMedication(entry, spoken, segment) {
   const s = pickStrength(work);
   med.strength = s.value;
   med.unit = s.unit;
+  // "2 puffs" already says inhaler.
+  if (med.unit === 'puffs') med.instructions = med.instructions.split(', ').filter((x) => x !== 'inhaler').join(', ');
   if (med.asNeeded && !med.frequency) med.frequency = 'as needed (SOS)';
+  // A named medicine with one time of day and no frequency is once a day ("Pan 40 before breakfast"). Not for
+  // details said on their own on the review screen ("in the morning" there only sets the instruction).
+  if (!med.frequency && !med.asNeeded && String(spoken || '').trim() && ONCE_A_DAY_TIME_RE.test(` ${segment} `)) med.frequency = 'once daily';
   if (unclear) {
     med.frequency = '';
     med.asNeeded = false;
@@ -1193,9 +1228,13 @@ export function parseTranscript(transcript, { expectName = true, intake = false 
   const leftovers = [...h.leftovers];
   const meds = mentions.map((mn, i) => {
     const segEnd = i + 1 < mentions.length ? mentions[i + 1].index : text.length;
-    const { own, leftovers: extra } = splitMedicationSegment(text.slice(mn.end, segEnd));
+    // "Injection Ceftriaxone …": "injection" said before the name is this medicine's, never the one before.
+    const FORM_BEFORE = /\b(?:inj|injection)\.?\s*$/i;
+    const seg = text.slice(mn.end, segEnd).replace(FORM_BEFORE, ' ');
+    const form = FORM_BEFORE.test(text.slice(Math.max(0, mn.index - 16), mn.index)) ? ' injection ' : '';
+    const { own, leftovers: extra } = splitMedicationSegment(seg);
     leftovers.push(...extra);
-    return parseMedication(mn.entry, mn.spoken, own);
+    return parseMedication(mn.entry, mn.spoken, form + own);
   });
   // "Amoxicillin 500 mg TDS for 5 days, no, Azithromycin 500 mg OD for 3 days": a medicine followed only by
   // a correction word is replaced by the next one, so it is dropped (never kept next to the new one).
