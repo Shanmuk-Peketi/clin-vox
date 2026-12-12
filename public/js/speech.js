@@ -45,7 +45,9 @@ let liveRecognitions = 0;
 export const recognitionsLive = () => liveRecognitions;
 
 export class Listener {
-  constructor({ lang = 'en-IN', continuous = true, processLocally = false, onStart, onInterim, onFinal, onEnd, onError } = {}) {
+  // maxAlternatives > 1: onFinal also gets the browser's other guesses for the phrase, best first (hands-free
+  // uses them to find the wake word when the best guess misheard it).
+  constructor({ lang = 'en-IN', continuous = true, processLocally = false, maxAlternatives = 1, onStart, onInterim, onFinal, onEnd, onError } = {}) {
     const Ctor = Recognition();
     this.rec = Ctor ? new Ctor() : null;
     this.active = false;
@@ -54,13 +56,13 @@ export class Listener {
     this.rec.lang = lang;
     this.rec.continuous = continuous;
     this.rec.interimResults = true;
-    this.rec.maxAlternatives = 1;
+    this.rec.maxAlternatives = maxAlternatives;
     this.rec.onstart = () => { this.active = true; onStart?.(); };
     this.rec.onresult = (e) => {
       let interim = '';
       for (let i = e.resultIndex; i < e.results.length; i++) {
         const r = e.results[i];
-        if (r.isFinal) onFinal?.(r[0].transcript);
+        if (r.isFinal) onFinal?.(r[0].transcript, Array.from({ length: r.length }, (_, k) => r[k]?.transcript).filter(Boolean));
         else interim += r[0].transcript;
       }
       onInterim?.(interim);

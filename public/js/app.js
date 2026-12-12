@@ -1,5 +1,5 @@
 // ClinVox: app shell. Views: home → capture (speak) → review (check, voice commands) → prescription.
-import { parseTranscript, parseCommand, mergeRecords, normalizeText, findMedicationMentions, parseMedAttributes, parseWake, wakeHint, heardWakeWord, stripEndPhrase } from './parser.js';
+import { parseTranscript, parseCommand, mergeRecords, normalizeText, findMedicationMentions, parseMedAttributes, parseWake, parseWakeAlternatives, wakeHint, heardWakeWord, stripEndPhrase } from './parser.js';
 import {
   validateRecord, buildReadBack, buildRxText, sanitizeRecord, applyUnitAssumptions, applyRecordPatch, shiftFieldPaths,
   FREQUENCIES, UNITS, formatDose, formatFrequency, formatDuration, formatDays, formatDate, addDays,
@@ -175,6 +175,10 @@ const HF_AWAKE_MS = 6000; // after "ClinVox" alone: one command without the wake
 const HF_IDLE_OFF_MS = 30 * 60 * 1000; // hands-free turns itself off after 30 minutes without a voice command
 const HF_NOTHING_SAID_MS = 2 * 60 * 1000; // a dictation in which nothing is said gives up after this
 const HF_FATAL = new Set(['not-allowed', 'service-not-allowed', 'audio-capture', 'language-not-supported']);
+const HF_ALTERNATIVES = 5; // the browser's guesses per phrase that are searched for the wake word
+// Testing aid: open ClinVox with ?hfdebug in the address (e.g. localhost:3000/?hfdebug) to see every phrase
+// the desk microphone hears as a toast, and what it became.
+const HF_DEBUG = (() => { try { return new URLSearchParams(location.search).has('hfdebug'); } catch { return false; } })();
 
 const handsFreeOn = () => Boolean(state.settings.handsFree) && micAvailable();
 
@@ -275,13 +279,14 @@ function startWake() {
     lang: state.language,
     continuous: true,
     processLocally: speechMode() === 'local',
+    maxAlternatives: HF_ALTERNATIVES,
     onStart: () => {
       if (state.hf.wake !== listener) return;
       state.hf.wakeLive = true;
       state.hf.wakeStartedAt = Date.now();
       renderHandsFree();
     },
-    onFinal: (t) => { if (state.hf.wake === listener) onWakeHeard(t); },
+    onFinal: (t, alts) => { if (state.hf.wake === listener) onWakeHeard(t, alts); },
     onError: (code) => { if (state.hf.wake === listener && HF_FATAL.has(code)) handsFreeFatal(code); },
     onEnd: () => {
       if (state.hf.wake !== listener) return; // stopped on purpose
@@ -324,19 +329,24 @@ function waitForIdle(ms = 1500) {
   });
 }
 
-function onWakeHeard(text) {
+function onWakeHeard(text, alts = []) {
   const awake = Date.now() < state.hf.awakeUntil;
-  const hit = parseWake(text, { role: state.role, awake });
-  // For testing: every phrase the desk microphone finished, and what it became (browser console only).
-  console.info('[hands-free] heard:', JSON.stringify(text), '→', hit ? hit.intent : 'no command');
+  // The best guess first, then the browser's other guesses for the same phrase.
+  const guesses = [text, ...(alts || []).filter((a) => a && a !== text)];
+  const found = parseWakeAlternatives(guesses, { role: state.role, awake });
+  const hit = found ? found.hit : null;
+  // For testing: every phrase the desk microphone finished, and what it became (browser console).
+  console.info('[hands-free] heard:', JSON.stringify(guesses), '→', hit ? `${hit.intent} (from "${found.text}")` : 'no command');
+  if (HF_DEBUG) toast(`🎙 Heard “${String(text).trim()}”${hit ? ` → ${hit.intent}` : ' → nothing'}`, hit ? 'ok' : 'info');
   if (!hit) {
     // A command for the other desk ("ClinVox, next patient" on the nurse desk): say what works here.
     const hint = wakeHint(text, { role: state.role, awake });
     if (hint) { state.hf.lastActivity = Date.now(); state.hf.awakeUntil = 0; toast(hint, 'warn'); speak(hint); return; }
     // "ClinVox" was heard but what followed is not a command: show what was heard, so the doctor knows why
     // nothing happened. Shown, never spoken: the wake microphone is open and would hear it.
-    if (heardWakeWord(text)) {
-      toast(`Heard “${String(text).trim()}”, which is not a command. Say: ${state.role === 'nurse' ? 'ClinVox, new patient' : 'ClinVox, next patient'}.`, 'warn');
+    const withWake = guesses.find((g) => heardWakeWord(g));
+    if (withWake) {
+      toast(`Heard “${String(withWake).trim()}”, which is not a command. Say: ${state.role === 'nurse' ? 'ClinVox, new patient' : 'ClinVox, next patient'}.`, 'warn');
     }
     // Anything else is not said to ClinVox and is ignored silently.
     return;

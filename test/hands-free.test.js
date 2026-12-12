@@ -239,3 +239,24 @@ test('heardWakeWord: the wake word started the phrase, whether or not a command 
   for (const t of ['ClinVox what is the time', 'clean box next patient please come in', 'క్లిన్‌వాక్స్ ఏమిటి', 'Okay ClinVox']) assert.equal(heardWakeWord(t), true, t);
   for (const t of ['next patient', 'so ClinVox next patient', 'I told ClinVox next patient', '', null]) assert.equal(heardWakeWord(t), false, String(t));
 });
+
+test('more ways Chrome writes the wake word: singular endings, "Klein", an l or r after the v, u for o', () => {
+  for (const w of ['clean walk', 'clean work', 'clean book', 'clinvok', 'Klein box', 'Kline box', 'clean blocks', 'clean flux', 'clean bucks', 'clin vux', 'Klinvok']) {
+    assert.equal(intent(`${w} next patient`, doctor), 'next', w);
+    assert.equal(intent(`${w}, new patient`, nurse), 'intake', w);
+  }
+  // still not the wake word
+  for (const t of ['clean water next patient', 'clinic visit next patient', 'clean bowl next patient', 'clinics next patient', 'clean booking next patient', 'Klein next patient']) {
+    assert.equal(intent(t, doctor), null, t);
+  }
+});
+
+test('parseWakeAlternatives: the first of the browser\'s guesses that is a command wins', async () => {
+  const { parseWakeAlternatives } = await import('../public/js/parser.js');
+  assert.deepEqual(parseWakeAlternatives(['clean water next patient', 'clean box next patient', 'clean box next patient please'], doctor),
+    { hit: { intent: 'next' }, text: 'clean box next patient' });
+  assert.deepEqual(parseWakeAlternatives(['ClinVox next patient'], doctor), { hit: { intent: 'next' }, text: 'ClinVox next patient' });
+  assert.equal(parseWakeAlternatives(['next patient', 'clean water next patient'], doctor), null);
+  assert.equal(parseWakeAlternatives([], doctor), null);
+  assert.deepEqual(parseWakeAlternatives('ClinVox', doctor), { hit: { intent: 'wake' }, text: 'ClinVox' });
+});

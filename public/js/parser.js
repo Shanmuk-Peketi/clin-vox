@@ -1435,7 +1435,9 @@ export function parseCommand(rawText, record) {
 // "clinic vox", "clean box", "clinbox", and the romanized Devanagari / Telugu forms ("klinavoks", "klinvaks").
 // Chrome also hears it as "Clinton box", "clint fox", "clean fox", "clean books", "Glenn vox" and "Kleenex".
 // Indian speakers often say v as w ("clin wox", "clean works", "clean walks") and add a vowel ("kilinvox").
-const WAKE_WORD = '(?:(?:c|k|g)(?:i|a)?l(?:i|ee|ea|e)nn?(?:ic|a|i|ton|t)?\\s?(?:v|b|f|w)(?:o|a|aa|oo)(?:x|ks|cks|cs|kes|xes|rks|lks|rx|s)|kleenex|klenex|cleanex|kleenx)';
+// Also heard: the singular "clean walk", "clean work", "clean book", "clinvok"; "Klein box" / "Kline box";
+// an l or r after the v ("clean blocks", "clean flux"); and u for the o ("clean bucks", "clin vux").
+const WAKE_WORD = '(?:(?:c|k|g)(?:i|a)?l(?:i|ee|ea|e|ei)nn?(?:ic|a|i|e|ton|t)?\\s?(?:v|b|f|w)(?:l|r)?(?:o|a|aa|oo|u)(?:x|ks|cks|cs|kes|xes|rks|lks|rx|s|k|ck|lk|rk)|kleenex|klenex|cleanex|kleenx)';
 const WAKE_RE = new RegExp(`^(?:(?:hey|hi|hello|ok|okay)\\s+)?${WAKE_WORD}(?![a-z])\\s*`);
 const WAKE_LEAD_FILLER_RE = /^(?:please|pls|plz|kindly|ok|okay|ji)(?:\s+|$)/;
 const WAKE_TAIL_FILLER_RE = /(?:^|\s+)(?:please|pls|plz|ji|now|sir|madam|thanks|thank you|garu|andi)$/;
@@ -1515,6 +1517,19 @@ export function parseWake(text, { role = null, awake = false } = {}) {
   const hit = WAKE_INTENTS.find((x) => x.roles.includes(r) && x.re.test(rest));
   if (hit && hit.intent === 'explain') return { intent: 'explain', ...explainCommand(rest) };
   return hit ? { intent: hit.intent } : null;
+}
+
+/**
+ * Chrome's alternative guesses for one phrase, best first: the first that is a wake command wins, so
+ * "clean water next patient" (best guess) with "clean box next patient" (second guess) still calls the
+ * patient. Returns { hit, text } or null.
+ */
+export function parseWakeAlternatives(texts, opts = {}) {
+  for (const text of (Array.isArray(texts) ? texts : [texts])) {
+    const hit = parseWake(text, opts);
+    if (hit) return { hit, text };
+  }
+  return null;
 }
 
 /**
