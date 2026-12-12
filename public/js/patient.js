@@ -4,6 +4,7 @@
 // what the patient hears is exactly what the doctor confirmed. Drug names stay as printed on the strip.
 import { romanizeIndic } from './translit.js';
 import { USES, brandOf } from './clinical.js';
+import { tabletsPerDose } from './limits.js';
 
 export const PATIENT_LANGS = {
   te: { label: 'Telugu', speech: 'te-IN' },
@@ -32,6 +33,12 @@ const T = {
     { re: /before (?:food|meals?)|khane se pehle|bhojananiki mundu/i, en: 'before food', hi: 'खाने से पहले', te: 'భోజనానికి ముందు' },
     { re: /empty stomach|khali pet|khali kadupu/i, en: 'on an empty stomach', hi: 'खाली पेट', te: 'ఖాళీ కడుపుతో' },
   ],
+  // How much each time, when it is not one tablet ("half tablet per dose" in the record).
+  perDose: {
+    en: (n) => (n === 0.25 ? 'a quarter of a tablet each time' : n === 0.5 ? 'half a tablet each time' : n === 1.5 ? 'one and a half tablets each time' : `${n} tablets each time`),
+    hi: (n) => (n === 0.25 ? 'हर बार चौथाई गोली' : n === 0.5 ? 'हर बार आधी गोली' : n === 1.5 ? 'हर बार डेढ़ गोली' : n === 2.5 ? 'हर बार ढाई गोली' : `हर बार ${n} गोली`),
+    te: (n) => (n === 0.25 ? 'ప్రతిసారి పావు మాత్ర' : n === 0.5 ? 'ప్రతిసారి సగం మాత్ర' : n === 1.5 ? 'ప్రతిసారి ఒకటిన్నర మాత్ర' : `ప్రతిసారి ${n} మాత్రలు`),
+  },
   days: { en: (n) => `for ${n} day${n === 1 ? '' : 's'}`, hi: (n) => `${n} दिन तक`, te: (n) => `${n} రోజులు` },
   ongoing: { en: 'every day; do not stop without asking the doctor', hi: 'रोज़ लेते रहें, डॉक्टर से पूछे बिना बंद न करें', te: 'ప్రతి రోజు వేసుకోండి, డాక్టర్‌ను అడగకుండా ఆపకండి' },
   followUp: { en: (n) => `Come back after ${n} day${n === 1 ? '' : 's'}.`, hi: (n) => `${n} दिन बाद फिर दिखाइए।`, te: (n) => `${n} రోజుల తర్వాత మళ్ళీ రండి.` },
@@ -84,6 +91,11 @@ function purpose(drug, lang) {
 }
 
 /** One sentence for one medicine, e.g. "Metformin 500 mg, షుగర్ కోసం: రోజుకు రెండు సార్లు, …, 30 రోజులు." */
+// Units that are counted in tablets (a syrup in ml, a sachet or puffs are said with their own amount).
+const TABLET_UNITS = new Set(['', 'mg', 'g', 'mcg', 'tablet']);
+// The amount per dose as the parser writes it into the instructions: "half tablet per dose", "2 tablets per dose".
+const PER_DOSE_TEXT_RE = /\b(?:quarter|half|one and a half|\d+(?:\.\d+)?)\s+(?:tablet|capsule)s?\s+per\s+dose\b/gi;
+
 export function medicineSentence(m, lang) {
   const name = patientDrugName(m);
   const dose = m.strength ? ` ${m.strength}${m.unit ? ` ${m.unit}` : ''}` : '';
@@ -91,9 +103,17 @@ export function medicineSentence(m, lang) {
   const parts = [];
   const f = T.freq[m.frequency]?.[lang];
   if (f) parts.push(f);
-  const timing = T.timing.find((t) => t.re.test(m.instructions || ''));
+  const ins = String(m.instructions || '');
+  // Half a tablet, two tablets: said in the patient's language, or "three times a day" means a whole tablet.
+  const each = TABLET_UNITS.has(m.unit || '') ? tabletsPerDose(ins) : 1;
+  if (each !== 1) parts.push(T.perDose[lang](each));
+  const timing = T.timing.find((t) => t.re.test(ins));
   if (timing) parts.push(timing[lang]);
-  else if (m.instructions) parts.push(m.instructions); // kept as the doctor said it, never machine-translated
+  // Anything else the doctor said is kept as said, never machine-translated (and never dropped).
+  let rest = ins.replace(PER_DOSE_TEXT_RE, ' ');
+  if (timing) rest = rest.replace(new RegExp(timing.re.source, 'gi'), ' ');
+  rest = rest.split(/[,;]/).map((x) => x.trim()).filter(Boolean).join(', ');
+  if (rest) parts.push(rest);
   if (m.durationDays) parts.push(T.days[lang](m.durationDays));
   else if (m.ongoing) parts.push(T.ongoing[lang]);
   const end = lang === 'hi' ? '।' : '.';

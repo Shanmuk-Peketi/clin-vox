@@ -80,6 +80,7 @@ const W = {
       if (kind === 'sachet') return n === 1 ? '1 sachet' : `${n} sachets`;
       if (kind === 'puff') return `${n} puffs`;
       if (kind === 'dose') return n === 1 ? '1 dose' : `${n} doses`;
+      if (n === 0.25) return 'a quarter of a tablet';
       if (n === 0.5) return 'half a tablet';
       if (n === 1.5) return 'one and a half tablets';
       return n === 1 ? '1 tablet' : `${n} tablets`;
@@ -112,6 +113,7 @@ const W = {
       if (kind === 'sachet') return `${n} पैकेट`;
       if (kind === 'puff') return `${n} पफ़`;
       if (kind === 'dose') return `${n} ख़ुराक`;
+      if (n === 0.25) return 'चौथाई गोली';
       if (n === 0.5) return 'आधी गोली';
       if (n === 1.5) return 'डेढ़ गोली';
       if (n === 2.5) return 'ढाई गोली';
@@ -145,6 +147,7 @@ const W = {
       if (kind === 'sachet') return `${n} ప్యాకెట్`;
       if (kind === 'puff') return `${n} పఫ్‌లు`;
       if (kind === 'dose') return `${n} డోస్`;
+      if (n === 0.25) return 'పావు మాత్ర';
       if (n === 0.5) return 'సగం మాత్ర';
       if (n === 1.5) return 'ఒకటిన్నర మాత్ర';
       return n === 1 ? '1 మాత్ర' : `${n} మాత్రలు`;

@@ -2841,7 +2841,7 @@ function cardLangFor(rec) {
   return shortLang(a?.language || rec.intakeLanguage || rec.language || state.settings.language);
 }
 
-const doseCount = (n) => (n === 0.5 ? '½' : n === 1.5 ? '1½' : n === 2.5 ? '2½' : String(n));
+const doseCount = (n) => (n === 0.25 ? '¼' : n === 0.5 ? '½' : n === 1.5 ? '1½' : n === 2.5 ? '2½' : String(n));
 const SLOT_ICONS = ['☀️', '🌤️', '🌇', '🌙'];
 const PC_HEAD = {
   en: { title: 'How to take your medicines', med: 'Medicine', food: 'Food', days: 'How long', scan: 'Scan with any phone to hear this in Hindi, Telugu or English' },
