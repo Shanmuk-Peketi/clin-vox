@@ -678,7 +678,24 @@ const SYMPTOMS = [
   ['Joint pain', /\b(?:joint pains?|jodon mein dard|jodo mein dard|ghutno mein dard|ghutne mein dard|ghutnon mein dard|keellu noppulu|kilu noppulu)\b/i],
   ['Acidity', /\b(?:acidity|heartburn|khatti dakar|gas trouble|gas problem)\b/i],
   ['Back pain', /\b(?:back pain|backache|kamar dard|kamar mein dard|nadumu noppi)\b/i],
+  ['Constipation', /\b(?:constipation|kabz|kabj|qabz|malabaddhakam)\b/i],
+  ['Palpitations', /\b(?:palpitations?|dhadkan|ghabrahat|gundelu dadaga)\b/i],
+  ['Sneezing', /\b(?:sneezing|sneezes|chheenk|chhink|tummulu)\b/i],
+  ['Loss of appetite', /\b(?:loss of appetite|no appetite|not eating well|bhookh nahi|bhookh nahin|bhook nahi|aakali ledu|akali ledu)\b/i],
 ];
+
+// A complaint about a part of the body, kept in the words said: "shoulder and neck stiffness", "left knee pain",
+// "swelling of both feet", "pain in the right shoulder", "gardan mein dard", "meda noppi". The fixed list above
+// runs first, so "back pain", "chest pain" and "joint pain" keep their usual names.
+const BODY_PART = '(?:neck|shoulders?|knees?|ankles?|wrists?|elbows?|hips?|legs?|arms?|hands?|foot|feet|heels?|fingers?|toes?|calf|calves|thighs?|muscles?|ears?|eyes?|tooth|teeth|jaw|waist|lower back|upper back|spine'
+  + '|gardan|gala|kandha|kandhe|kandhon|ghutna|ghutne|ghutnon|pair|pairon|paon|haath|haathon|kaan|aankh|aankhon|daant|kamar|edi'
+  + '|meda|bhujam|bhujalu|mokalu|mokallu|kaallu|kalu|chetulu|cheyyi|chevi|kannu|kallu|pallu|nadumu)';
+const BODY_SIDE = '(?:(?:left|right|both|baayen|daayen|baaye|daaye|edama|kudi|rendu)\\s+)';
+const BODY_PROBLEM = '(?:pain|pains|ache|aches|stiffness|stiff|swelling|swollen|cramps?|numbness|tingling|weakness|itching|redness|discharge|injury|sprain'
+  + '|dard|sujan|soojan|akdan|akadan|jakdan|jalan|noppi|noppulu|vapu|vaapu|timmirlu)';
+const BODY_LIST = `${BODY_SIDE}?${BODY_PART}(?:\\s*(?:,|and|&|aur|mariyu)\\s*${BODY_SIDE}?${BODY_PART})*`;
+const BODY_SYMPTOM_RE = new RegExp(`\\b(?:${BODY_LIST}\\s+(?:(?:mein|me|lo|ka|ki|ke)\\s+)?${BODY_PROBLEM}`
+  + `|${BODY_PROBLEM}\\s+(?:in|of|on|at|over)\\s+(?:(?:the|my|his|her)\\s+)?${BODY_LIST})\\b`, 'gi');
 
 const LEVEL_WORDS = [
   [/^(?:normal|theek|thik|baagundi|bagundi|ok|okay|fine)$/i, 'normal'],
@@ -717,8 +734,30 @@ function detectSymptoms(clause) {
       rest = rest.slice(0, m.index) + ' '.repeat(m[0].length) + rest.slice(m.index + m[0].length);
     }
   }
+  for (const m of rest.matchAll(BODY_SYMPTOM_RE)) out.push({ label: sentence(m[0].replace(/\s+/g, ' ')), at: m.index });
   // Keep the order in which the doctor said them.
   return out.sort((a, b) => a.at - b.at).map((s) => s.label);
+}
+
+/**
+ * The complaints in words said for the Complaints box ("add complaint shoulder and neck stiffness for 3 days",
+ * the Complaints 🎙): the usual names when every part is a known complaint ("fever and cough" → Fever, Cough),
+ * otherwise the words as said, as one complaint, so nothing is dropped. The duration goes to each.
+ */
+export function complaintsFrom(text) {
+  const t = normalizeText(text).replace(/\s+/g, ' ').trim();
+  const days = detectSince(t);
+  const words = t.replace(new RegExp(`\\b(?:(?:since|for|from|past|last)\\s+)?\\d+(?:\\.\\d+)?\\s*(?:${TIME_UNITS}|${YEAR_UNITS})\\b(?:\\s+(?:se|nundi|ninchi|back|ago))?`, 'gi'), ' ')
+    .replace(/\b(?:since|from) yesterday\b|\b(?:kal se|ninna nundi|ninnati nundi)\b/gi, ' ')
+    .replace(/^[\s,.;:-]+|[\s,.;:-]+$/g, '').replace(/\s+/g, ' ').trim();
+  if (!words) return [];
+  // Known names only when nothing else was said: "fever and cough" → Fever, Cough; "fever with chills" stays as said.
+  let rest = words;
+  for (const [, re] of SYMPTOMS) rest = rest.replace(new RegExp(re.source, 'gi'), ' ');
+  rest = rest.replace(BODY_SYMPTOM_RE, ' ').replace(/\b(?:and|aur|mariyu|also|mild|severe|patient|has|having|complains?|of)\b|[,;&]/gi, ' ').trim();
+  const known = detectSymptoms(words);
+  const labels = known.length && !rest ? known : [sentence(words)];
+  return labels.map((symptom) => ({ symptom, durationDays: days }));
 }
 
 // "joint pain since 2 years", "for 1.5 years", "2 saal se", "rendu samvatsaralu nundi": a duration, not an age.
@@ -1325,6 +1364,9 @@ export function parseCommand(rawText, record) {
   // Checked first so its text is not read as a command.
   let m = t.match(NOTE_COMMAND_RE);
   if (m) return { type: 'note', text: m[1].trim() };
+  // "add complaint shoulder and neck stiffness", "complaint …", "c/o …", "symptom …", "takleef …": a complaint, in its words.
+  m = t.match(COMPLAINT_COMMAND_RE);
+  if (m) return { type: 'addComplaint', text: m[1].trim() };
   // "remove pulse", "delete the BP reading", "BP hatao": take that vital off the record (to say it again).
   m = t.match(REMOVE_VITAL_RE) || t.match(REMOVE_VITAL_AFTER_RE);
   if (m) { const v = VITAL_NAMES.find(([, re]) => re.test(m[1].trim())); if (v) return { type: 'removeFinding', label: v[0] }; }
@@ -1397,7 +1439,8 @@ export function parseCommand(rawText, record) {
     const parsed = parseTranscript(m[1]);
     if (parsed.medications.length) return { type: 'addMeds', meds: parsed.medications };
     // "add temperature 101", "add BP 130 by 80": a vital, never a medicine called "Temperature".
-    if (parseTranscript(m[1], { expectName: false }).findings.length) return { type: 'unknown' };
+    const said = parseTranscript(m[1], { expectName: false });
+    if (said.findings.length || said.complaints.length) return { type: 'unknown' };
     // Not in the drug list ("vitamin c 500 mg", "shelcal 500", "b complex"): the words before the
     // dose or timing are the medicine's name. The review screen flags anything still missing.
     const named = m[1].match(/^([a-z][a-z0-9 +-]*?)(?=\s+\d|\s+(?:once|twice|thrice|daily|weekly|at night|at bedtime|in the morning|morning|night|sos|as needed|for|before|after|od|bd|tds|tid|qid|hs|\d+-\d+-\d+)\b|$)/);
@@ -1509,6 +1552,7 @@ const VITAL_NAMES = [['BP', /^(?:bp|blood pressure)$/], ['Pulse', /^(?:pulse(?: 
   ['SpO2', /^(?:spo2|sp o2|oxygen(?: saturation)?|saturation)$/], ['Weight', /^(?:weight|wt)$/], ['Blood sugar', /^(?:sugar|blood sugar|rbs|fbs|glucose)$/],
   ['RR', /^(?:rr|respiratory rate|breathing rate)$/], ['Height', /^(?:height|ht)$/]];
 const REMOVE_VITAL_RE = new RegExp(`^(?:(?:hey|hi|ok|okay)\\s+)?(?:${WAKE_WORD}(?![a-z])[\\s,.:!-]*)?(?:(?:please|ok|okay)\\s+)?(?:remove|delete|clear|erase|cancel|drop)\\s+(?:the\\s+)?([a-z0-9 ]+?)(?:\\s+(?:reading|value|entry))?(?:\\s+please)?$`);
+const COMPLAINT_COMMAND_RE = new RegExp(`^(?:(?:hey|hi|ok|okay)\\s+)?(?:${WAKE_WORD}(?![a-z])[\\s,.:!-]*)?(?:(?:please|ok|okay|and|also)\\s+)*(?:(?:add|new|another|one more|write|put)\\s+(?:(?:a|an|one more|another|new)\\s+)?(?:(?:to|in)\\s+(?:the\\s+)?)?)?(?:chief\\s+)?(?:complaints?|symptoms?|c\\/o|c o|complains? of|complaining of|presenting complaint|takleef|taklif|samasya|ibbandi)\\s*(?:is|are|of|:|-|hai)?\\s+(.+)$`);
 const REMOVE_VITAL_AFTER_RE = /^([a-z0-9 ]+?)\s+(?:hatao|hata do|hatado|hata dijiye|nikalo|teeseyi|teeseyandi|teesey|teesei|tisey|tiseyandi)$/;
 
 /**
