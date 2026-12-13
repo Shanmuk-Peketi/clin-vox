@@ -187,6 +187,8 @@ textarea { resize: vertical; line-height: 1.5; }
 .issue { padding: 8px 12px; border-radius: 10px; font-size: 0.92rem; font-weight: 600; }
 .issue-block { background: var(--danger-soft); color: var(--danger); }
 .issue-warn { background: var(--warn-soft); color: var(--warn); }
+.issue-allergy { background: var(--danger-soft); color: var(--danger); border: 1px solid currentColor; }
+.rx-allergy { color: var(--danger); font-weight: 700; }
 .issue-ok { background: var(--ok-soft); color: var(--ok); }
 .review-actions {
   position: fixed; left: 0; right: 0; bottom: 0; z-index: 15;

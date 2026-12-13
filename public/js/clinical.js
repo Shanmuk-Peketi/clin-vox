@@ -2,7 +2,10 @@
 // Pure functions only (no DOM), so the same code runs in the browser, the server and the tests.
 // The formulary is a small prototype list of common Indian OPD medicines, not a drug database.
 
-import { maxDoseIssue, frequencyIssue, findAllergies, allergyConflict, childContext, childDoseIssue } from './limits.js';
+import {
+  maxDoseIssue, frequencyIssue, findAllergies, allergyConflict, childContext, childDoseIssue,
+  dosesPerDay, tabletsPerDose, DOSE_LIMITS, ALLERGY_CLASSES,
+} from './limits.js';
 import { romanizeIndic } from './translit.js';
 
 export const FORMULARY = [
@@ -52,6 +55,19 @@ export const FORMULARY = [
   { name: 'Telmisartan + Amlodipine', aliases: ['telma am', 'telma-am', 'telmisartan amlodipine', 'telmisartan with amlodipine'], strengths: [40, 80], unit: 'mg' },
   { name: 'ORS', aliases: ['ors', 'oral rehydration solution', 'electral'], strengths: [], unit: 'sachet', noStrength: true },
 ];
+
+// What a combination brand holds, in mg per tablet, for each strength the doctor says (the first medicine's,
+// as on the strip: "Combiflam 400" is ibuprofen 400 mg + paracetamol 325 mg). Used to catch the same medicine
+// in two products ("Dolo 650" and "Combiflam") and its total a day across them.
+export const COMBINATIONS = {
+  'Ibuprofen + Paracetamol': { 400: { Ibuprofen: 400, Paracetamol: 325 } }, // Combiflam
+  'Pantoprazole + Domperidone': { 40: { Pantoprazole: 40, Domperidone: 10 } }, // Pan D
+  'Pantoprazole + Domperidone SR': { 40: { Pantoprazole: 40, Domperidone: 30 } }, // Pan DSR
+  'Montelukast + Levocetirizine': { 10: { Montelukast: 10, Levocetirizine: 5 }, 4: { Montelukast: 4, Levocetirizine: 2.5 } }, // Montair LC, LC Kid
+  'Telmisartan + Hydrochlorothiazide': { 40: { Telmisartan: 40, Hydrochlorothiazide: 12.5 }, 80: { Telmisartan: 80, Hydrochlorothiazide: 12.5 } }, // Telma H
+  'Telmisartan + Amlodipine': { 40: { Telmisartan: 40, Amlodipine: 5 }, 80: { Telmisartan: 80, Amlodipine: 5 } }, // Telma AM
+  'Amoxicillin + Clavulanic acid': { 375: { Amoxicillin: 250, 'Clavulanic acid': 125 }, 625: { Amoxicillin: 500, 'Clavulanic acid': 125 }, 1000: { Amoxicillin: 875, 'Clavulanic acid': 125 } }, // Augmentin
+};
 
 // Look-alike / sound-alike pairs that a busy doctor (or a speech engine) can confuse.
 export const SOUND_ALIKE = [
@@ -179,7 +195,7 @@ export const FREQUENCIES = [
   'at bedtime', 'once weekly', 'as needed (SOS)', 'after every episode', 'once (stat)',
 ];
 
-export const UNITS = ['mg', 'mcg', 'g', 'ml', 'IU', 'sachet', 'tablet', 'puffs'];
+export const UNITS = ['mg', 'mcg', 'g', 'ml', 'IU', 'sachet', 'tablet', 'puffs', 'drops'];
 
 export function findFormularyEntry(name) {
   if (!name) return null;
@@ -207,6 +223,7 @@ export function normalizeUnit(u) {
   if (/^sachets?$/.test(s)) return 'sachet';
   if (/^(tablets?|tabs?)$/.test(s)) return 'tablet';
   if (/^puffs?$/.test(s)) return 'puffs';
+  if (/^drops?$/.test(s)) return 'drops';
   return s;
 }
 
@@ -241,6 +258,8 @@ export function formatAge(age) {
   if (age == null || age === '') return '';
   const n = Number(age);
   if (!Number.isFinite(n)) return String(age);
+  // A newborn, under a month: in days ("10 days"), not "0 months".
+  if (n > 0 && n < 1 / 12) { const d = Math.round(n * 365); return `${d} day${d === 1 ? '' : 's'}`; }
   if (n < 2 && !Number.isInteger(n)) { const m = Math.round(n * 12); return `${m} month${m === 1 ? '' : 's'}`; }
   return n === 1 ? '1 yr' : `${n} yrs`;
 }
@@ -467,6 +486,138 @@ export function shiftAcknowledgements(acknowledged, index) {
 const MAX_PLAIN_DAYS = 180;
 
 // Safety checks. "blocking" issues keep the Confirm button disabled; "warnings" are highlighted.
+// Where a recorded allergy can be: the dictation (the nurse's intake too), the notes, findings, advice,
+// complaints and diagnosis.
+const allergyTexts = (record) => [
+  record.notes, record.diagnosis, record.transcript,
+  ...arr(record.findings), ...arr(record.advice), ...arr(record.complaints).map((c) => (typeof c === 'string' ? c : c?.symptom)),
+].filter((x) => typeof x === 'string' && x);
+
+/**
+ * What the patient is allergic to, as said ("penicillin", "sulfa drugs"), for the review screen and the printout:
+ * the same allergies the safety gate checks the medicines against.
+ */
+export function recordAllergies(record) {
+  const seen = new Map();
+  for (const a of findAllergies(allergyTexts(record || {}))) {
+    const shown = a.shown ?? a.text;
+    const k = shown.toLowerCase();
+    if (shown && !seen.has(k)) seen.set(k, shown);
+  }
+  return [...seen.values()];
+}
+
+/**
+ * Readings that cannot be right or are dangerous, most often a misheard number ("BP 80 by 130", "SpO2 980",
+ * "temperature 30"): a warning to check it, never a block.
+ */
+export function vitalWarnings(findings) {
+  const out = [];
+  for (const f of arr(findings).map(String)) {
+    let m;
+    if ((m = f.match(/^BP (\d{2,3})\/(\d{2,3})\b/))) {
+      const [s, d] = [Number(m[1]), Number(m[2])];
+      if (s <= d) out.push(`BP ${s}/${d}: the first number is usually the higher one. Check it`);
+      else if (s >= 180 || d >= 120) out.push(`BP ${s}/${d} is very high. Check it`);
+      else if (s < 90) out.push(`BP ${s}/${d} is low. Check it`);
+    } else if ((m = f.match(/^Pulse (\d+)\/min/)) && (Number(m[1]) < 40 || Number(m[1]) > 180)) {
+      out.push(`Pulse ${m[1]}/min: check it`);
+    } else if ((m = f.match(/^Temperature (\d+(?:\.\d+)?)°([CF])/))) {
+      const t = Number(m[1]);
+      if (m[2] === 'F' ? t < 95 || t > 105 : t < 35 || t > 40.5) out.push(`Temperature ${t}°${m[2]}: check it`);
+    } else if ((m = f.match(/^SpO2 (\d+)%/))) {
+      const s = Number(m[1]);
+      if (s > 100) out.push(`SpO2 ${s}% is not possible. Check it`);
+      else if (s < 90) out.push(`SpO2 ${s}% is low. Check it`);
+    } else if ((m = f.match(/^Blood sugar (\d+) mg\/dL/)) && (Number(m[1]) < 54 || Number(m[1]) > 400)) {
+      out.push(`Blood sugar ${m[1]} mg/dL: check it`);
+    } else if ((m = f.match(/^Weight (\d+(?:\.\d+)?) kg/)) && Number(m[1]) > 200) {
+      out.push(`Weight ${m[1]} kg: check it`);
+    }
+  }
+  return out;
+}
+
+const MG_PER_UNIT = { mg: 1, g: 1000, mcg: 0.001 };
+
+/**
+ * The medicines one prescribed item holds, in mg per tablet: {Paracetamol: 650} for "Dolo 650",
+ * {Ibuprofen: 400, Paracetamol: 325} for "Combiflam". An amount is null when it is not known
+ * (no strength, a unit that is not a weight, or a combination strength not in COMBINATIONS).
+ */
+export function ingredientsOf(m) {
+  const entry = findFormularyEntry(m?.drug);
+  const name = entry ? entry.name : str(m?.drug);
+  if (!name) return {};
+  const strength = Number(m?.strength);
+  const mg = strength > 0 && MG_PER_UNIT[m?.unit] ? strength * MG_PER_UNIT[m.unit] : null;
+  const combo = COMBINATIONS[name];
+  if (combo) return { ...(mg != null && combo[mg] ? combo[mg] : Object.fromEntries(name.split(' + ').map((x) => [x.replace(/ SR$/, ''), null]))) };
+  return { [name]: mg };
+}
+
+const NSAID_RE = ALLERGY_CLASSES.find((c) => c.key === 'nsaid').drug;
+const label = (m) => { const b = brandOf(m); return b && b.toLowerCase() !== str(m.drug).toLowerCase() ? `${b} (${m.drug})` : str(m.drug); };
+const sayLabel = (m) => brandOf(m) || str(m.drug);
+
+/**
+ * Checks across the medicines, each to be confirmed by the doctor, on the later medicine:
+ * the same medicine inside two products ("Dolo 650" and "Combiflam" both hold paracetamol), its total a day
+ * across them above the usual maximum, and two different NSAIDs together (stomach bleeding, kidney injury).
+ * The same product twice is the 'duplicate' check in validateRecord.
+ */
+function acrossMedicines(meds) {
+  const issues = [];
+  const holders = new Map(); // ingredient -> [{ i, mgPerDay }]
+  meds.forEach((m, i) => {
+    if (!str(m?.drug)) return;
+    const perDay = (dosesPerDay(m) || 0) * tabletsPerDose(m.instructions);
+    for (const [ing, mg] of Object.entries(ingredientsOf(m))) {
+      if (!holders.has(ing)) holders.set(ing, []);
+      holders.get(ing).push({ i, mgPerDay: mg != null && perDay > 0 ? mg * perDay : null });
+    }
+  });
+  for (const [ing, list] of holders) {
+    const products = new Set(list.map(({ i }) => str(meds[i].drug).toLowerCase()));
+    if (list.length < 2 || products.size < 2) continue;
+    const later = list[list.length - 1].i;
+    const m = meds[later];
+    const others = list.slice(0, -1).map(({ i }) => meds[i]);
+    const field = `med.${later}.drug`;
+    issues.push({
+      field, medIndex: later, key: ackKey('samedrug', later, m.drug),
+      message: `${ing} is in both ${others.map(label).join(' and ')} and ${label(m)}: check both orders`,
+      ask: `${ing} is in both ${others.map(sayLabel).join(' and ')} and ${sayLabel(m)}. Say yes to keep both, or remove one.`,
+    });
+    const limit = DOSE_LIMITS[ing];
+    if (limit?.maxDaily && limit.unit === 'mg' && list.every((x) => x.mgPerDay != null)) {
+      const total = list.reduce((a, x) => a + x.mgPerDay, 0);
+      if (total > limit.maxDaily + 1e-9 && list.every((x) => x.mgPerDay <= limit.maxDaily + 1e-9)) {
+        const grams = total >= 1000 ? `${Math.round(total / 10) / 100} grams` : `${Math.round(total)} milligrams`;
+        issues.push({
+          field: `med.${later}.strength`, medIndex: later, key: ackKey('totaldose', later, m.drug),
+          message: `${ing} from ${[...others, m].map(label).join(' and ')} is ${Math.round(total)} mg/day, above the usual maximum of ${limit.maxDaily} mg/day`,
+          ask: `Together, ${[...others, m].map(sayLabel).join(' and ')} give ${grams} of ${ing.toLowerCase()} a day, above the usual maximum. Say yes to keep it, or change a dose.`,
+        });
+      }
+    }
+  }
+  // Two different NSAIDs (the same one twice is the check above).
+  const nsaids = [];
+  meds.forEach((m, i) => { for (const ing of Object.keys(ingredientsOf(m))) if (NSAID_RE.test(ing) && !nsaids.some((x) => x.ing === ing)) nsaids.push({ ing, i }); });
+  const pair = nsaids.find((x) => x.i !== nsaids[0]?.i);
+  if (nsaids.length >= 2 && pair) {
+    const first = nsaids[0];
+    const m = meds[pair.i];
+    issues.push({
+      field: `med.${pair.i}.drug`, medIndex: pair.i, key: ackKey('nsaids', pair.i, m.drug),
+      message: `Two NSAIDs: ${first.ing} (${label(meds[first.i])}) and ${pair.ing} (${label(m)}) together raise the risk of stomach bleeding and kidney injury`,
+      ask: `${first.ing} and ${pair.ing} are both NSAID pain medicines. Together they raise the risk of stomach bleeding. Say yes to keep both, or remove one.`,
+    });
+  }
+  return issues;
+}
+
 // Blocking issues that the doctor can confirm carry {ack: true, key} and come after the real gaps
 // (missing strength, duration...), which no confirmation can clear.
 export function validateRecord(record) {
@@ -478,14 +629,12 @@ export function validateRecord(record) {
     if (acknowledged.has(issue.key)) warnings.push({ field: issue.field, medIndex: issue.medIndex, key: issue.key, acknowledged: true, message: `${issue.message} (confirmed by doctor)` });
     else toConfirm.push({ ...issue, ack: true });
   };
-  const allergies = findAllergies([
-    record.notes, record.diagnosis, record.transcript,
-    ...arr(record.findings), ...arr(record.advice), ...arr(record.complaints).map((c) => (typeof c === 'string' ? c : c?.symptom)),
-  ].filter((x) => typeof x === 'string' && x));
+  const allergies = findAllergies(allergyTexts(record));
   const uses = visitUses(record); // what the visit is about ('bp', 'sugar'…), for sound-alike drugs
   const p = record.patient || {};
   if (!str(p.name)) blocking.push({ field: 'patient.name', message: 'Patient name is missing', ask: 'What is the patient name?' });
   if (p.age == null || p.age === '') warnings.push({ field: 'patient.age', message: 'Age not given' });
+  for (const message of vitalWarnings(record.findings)) warnings.push({ field: 'findings', message });
   const meds = record.medications || [];
   // A child gets weight-based dose checks (weight from the vitals, else the usual weight for age).
   const child = childContext(p, record.findings);
@@ -502,7 +651,8 @@ export function validateRecord(record) {
   meds.forEach((m, i) => {
     const name = m.drug || `Medicine ${i + 1}`;
     const entry = findFormularyEntry(m.drug);
-    const needsStrength = !(entry && entry.noStrength);
+    // A gel or ointment ("apply locally") has no strength to say.
+    const needsStrength = !(entry && entry.noStrength) && !/\bapply locally\b/.test(str(m.instructions));
     if (!str(m.drug)) blocking.push({ field: `med.${i}.drug`, medIndex: i, message: `Medicine ${i + 1}: name missing`, ask: `Which medicine is number ${i + 1}?` });
     if (needsStrength && (m.strength == null || m.strength === '')) {
       blocking.push({ field: `med.${i}.strength`, medIndex: i, message: `${name}: strength missing`, ask: `What strength for ${name}?` });
@@ -598,6 +748,7 @@ export function validateRecord(record) {
       confirm({ field: drugField, medIndex: i, key: ackKey('duplicate', i, m.drug), message: `${name} is on the prescription twice: check both orders`, ask: `${name} is on the prescription twice. Say yes to keep both, or remove one.` });
     }
   });
+  for (const issue of acrossMedicines(meds)) confirm(issue);
   blocking.push(...toConfirm);
   return { ok: blocking.length === 0, blocking, warnings };
 }
@@ -706,6 +857,8 @@ export function buildRxText(record, settings = {}) {
   lines.push(`${settings.clinicName || 'Clinic'}: ${settings.doctorName || ''}${settings.registrationNo ? ` (Reg. ${settings.registrationNo})` : ''}`.trim());
   lines.push(`Date: ${formatDate(when)}`);
   lines.push(`Patient: ${p.name || '—'}${p.age != null && p.age !== '' ? `, ${formatAge(p.age)}` : ''}${p.sex ? `, ${p.sex}` : ''}`);
+  const allergies = recordAllergies(record);
+  if (allergies.length) lines.push(`Allergies: ${allergies.join(', ')}`);
   if (record.complaints?.length) lines.push(`Complaints: ${record.complaints.map((c) => c.symptom + (c.durationDays ? ` (${formatDays(c.durationDays)})` : '')).join(', ')}`);
   if (record.findings?.length) lines.push(`Findings: ${record.findings.join(', ')}`);
   if (record.diagnosis) lines.push(`Diagnosis: ${record.diagnosis}`);

@@ -53,7 +53,11 @@ export function doseSchedule(m) {
   if (mode === 'slots' && slots.join('') === '1000' && !hours && (NIGHT_WORDS.test(ins) || (NIGHT_DRUGS.test(name) && !MORNING_WORDS.test(ins)))) slots = [0, 0, 0, 1];
   const n = tabletsPerDose(ins);
   let amount;
-  if (m?.unit === 'ml') amount = { n: Number(m.strength) || 5, kind: 'ml' };
+  const site = /\beye drops\b/i.test(ins) ? 'eye' : /\bear drops\b/i.test(ins) ? 'ear' : /\bin the nose\b/i.test(ins) ? 'nose' : '';
+  if (m?.unit === 'drops') amount = { n: Number(m.strength) || 1, kind: 'drop', site };
+  else if (/\bapply locally\b/i.test(ins)) amount = { n: 1, kind: 'apply' };
+  else if (/\binjection\b/i.test(ins)) amount = { n: 1, kind: 'injection' };
+  else if (m?.unit === 'ml') amount = { n: Number(m.strength) || 5, kind: 'ml' };
   else if (m?.unit === 'sachet' || (entry && entry.unit === 'sachet')) amount = { n, kind: 'sachet' };
   else if (m?.unit === 'puffs') amount = { n: Number(m.strength) || 2, kind: 'puff' };
   else if (m?.unit === 'IU') amount = { n, kind: 'dose' };
@@ -75,11 +79,15 @@ const W = {
   en: {
     slots: ['morning', 'afternoon', 'evening', 'night'],
     and: 'and',
-    amount: ({ n, kind }) => {
+    amount: ({ n, kind, site }) => {
+      if (kind === 'drop') return `${n} drop${n === 1 ? '' : 's'}${site ? ` in the ${site}` : ''}`;
+      if (kind === 'apply') return 'apply on the skin';
+      if (kind === 'injection') return 'injection';
       if (kind === 'ml') return `${n} ml`;
       if (kind === 'sachet') return n === 1 ? '1 sachet' : `${n} sachets`;
       if (kind === 'puff') return `${n} puffs`;
       if (kind === 'dose') return n === 1 ? '1 dose' : `${n} doses`;
+      if (n === 0.25) return 'a quarter of a tablet';
       if (n === 0.5) return 'half a tablet';
       if (n === 1.5) return 'one and a half tablets';
       return n === 1 ? '1 tablet' : `${n} tablets`;
@@ -87,6 +95,7 @@ const W = {
     food: { after: 'after food', before: 'before food', empty: 'on an empty stomach' },
     days: (d) => (d % 30 === 0 ? `for ${d / 30} month${d === 30 ? '' : 's'}` : d % 7 === 0 ? `for ${d / 7} week${d === 7 ? '' : 's'}` : `for ${d} day${d === 1 ? '' : 's'}`),
     ongoing: 'every day; do not stop on your own',
+    taper: 'then reduce slowly, as the doctor told you',
     ongoingShort: 'every day, do not stop',
     sos: 'only when needed',
     ifNeeded: 'only if needed',
@@ -107,11 +116,15 @@ const W = {
   hi: {
     slots: ['सुबह', 'दोपहर', 'शाम', 'रात'],
     and: 'और',
-    amount: ({ n, kind }) => {
+    amount: ({ n, kind, site }) => {
+      if (kind === 'drop') return `${{ eye: 'आँख में ', ear: 'कान में ', nose: 'नाक में ' }[site] || ''}${n} बूंद`;
+      if (kind === 'apply') return 'त्वचा पर लगाएँ';
+      if (kind === 'injection') return 'इंजेक्शन';
       if (kind === 'ml') return `${n} ml`;
       if (kind === 'sachet') return `${n} पैकेट`;
       if (kind === 'puff') return `${n} पफ़`;
       if (kind === 'dose') return `${n} ख़ुराक`;
+      if (n === 0.25) return 'चौथाई गोली';
       if (n === 0.5) return 'आधी गोली';
       if (n === 1.5) return 'डेढ़ गोली';
       if (n === 2.5) return 'ढाई गोली';
@@ -120,6 +133,7 @@ const W = {
     food: { after: 'खाना खाने के बाद', before: 'खाना खाने से पहले', empty: 'खाली पेट' },
     days: (d) => (d % 30 === 0 ? `${d / 30} महीने तक` : d % 7 === 0 ? `${d / 7} हफ़्ते तक` : `${d} दिन तक`),
     ongoing: 'रोज़ लेते रहें, अपने आप बंद न करें',
+    taper: 'फिर डॉक्टर के बताए अनुसार धीरे-धीरे कम करें',
     ongoingShort: 'रोज़, बंद न करें',
     sos: 'सिर्फ़ ज़रूरत होने पर',
     ifNeeded: 'सिर्फ़ ज़रूरत होने पर',
@@ -140,11 +154,15 @@ const W = {
   te: {
     slots: ['ఉదయం', 'మధ్యాహ్నం', 'సాయంత్రం', 'రాత్రి'],
     and: 'మరియు',
-    amount: ({ n, kind }) => {
+    amount: ({ n, kind, site }) => {
+      if (kind === 'drop') return `${{ eye: 'కంటిలో ', ear: 'చెవిలో ', nose: 'ముక్కులో ' }[site] || ''}${n} ${n === 1 ? 'చుక్క' : 'చుక్కలు'}`;
+      if (kind === 'apply') return 'చర్మంపై రాయండి';
+      if (kind === 'injection') return 'ఇంజెక్షన్';
       if (kind === 'ml') return `${n} ml`;
       if (kind === 'sachet') return `${n} ప్యాకెట్`;
       if (kind === 'puff') return `${n} పఫ్‌లు`;
       if (kind === 'dose') return `${n} డోస్`;
+      if (n === 0.25) return 'పావు మాత్ర';
       if (n === 0.5) return 'సగం మాత్ర';
       if (n === 1.5) return 'ఒకటిన్నర మాత్ర';
       return n === 1 ? '1 మాత్ర' : `${n} మాత్రలు`;
@@ -152,6 +170,7 @@ const W = {
     food: { after: 'భోజనం తర్వాత', before: 'భోజనానికి ముందు', empty: 'ఖాళీ కడుపుతో' },
     days: (d) => (d % 30 === 0 ? `${d / 30} నెల${d === 30 ? '' : 'లు'}` : d % 7 === 0 ? `${d / 7} వార${d === 7 ? 'ం' : 'ాలు'}` : `${d} రోజు${d === 1 ? '' : 'లు'}`),
     ongoing: 'రోజూ వేసుకోండి, మీ అంతట మీరు ఆపకండి',
+    taper: 'తర్వాత డాక్టర్ చెప్పినట్లు నెమ్మదిగా తగ్గించండి',
     ongoingShort: 'రోజూ, ఆపకండి',
     sos: 'అవసరమైనప్పుడు మాత్రమే',
     ifNeeded: 'అవసరమైతే మాత్రమే',
@@ -202,7 +221,7 @@ function joinList(items, lang) {
 
 /** "Paracetamol 650" (the name and number on the strip), or just the name for syrups and sachets. */
 export function drugLabel(m) {
-  const show = m?.strength != null && m.strength !== '' && !['ml', 'sachet', 'puffs'].includes(m.unit);
+  const show = m?.strength != null && m.strength !== '' && !['ml', 'sachet', 'puffs', 'drops'].includes(m.unit);
   return `${m?.drug || ''}${show ? ` ${m.strength}${m.unit && m.unit !== 'mg' ? ` ${m.unit}` : ''}` : ''}`.trim();
 }
 
@@ -210,6 +229,7 @@ export function drugLabel(m) {
 export function medicineParts(m, lang = 'en', { start = new Date() } = {}) {
   const w = W[lang] || W.en;
   const s = doseSchedule(m);
+  const taper = /\bthen taper as advised\b/i.test(String(m?.instructions || ''));
   const when = [];
   if (s.mode === 'slots') {
     when.push(s.hours ? w.hours(s.hours) : joinList(w.slots.filter((_, i) => s.slots[i]), lang));
@@ -224,8 +244,9 @@ export function medicineParts(m, lang = 'en', { start = new Date() } = {}) {
     amount: w.amount(s.amount),
     when: when.join(', '),
     food: s.food ? w.food[s.food] : '',
-    duration: s.ongoing ? w.ongoing : s.days && s.mode !== 'stat' ? w.days(s.days) : '',
-    durationShort: s.ongoing ? w.ongoingShort : s.days && s.mode !== 'stat' ? w.days(s.days) : '',
+    // "for 5 days, then reduce slowly": a steroid taper is part of how long, never dropped.
+    duration: [s.ongoing ? w.ongoing : s.days && s.mode !== 'stat' ? w.days(s.days) : '', taper ? w.taper : ''].filter(Boolean).join(', '),
+    durationShort: [s.ongoing ? w.ongoingShort : s.days && s.mode !== 'stat' ? w.days(s.days) : '', taper ? w.taper : ''].filter(Boolean).join(', '),
     schedule: s,
   };
 }

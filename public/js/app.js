@@ -4,7 +4,7 @@ import {
   validateRecord, buildReadBack, buildRxText, sanitizeRecord, applyUnitAssumptions, applyRecordPatch, shiftFieldPaths,
   FREQUENCIES, UNITS, formatDose, formatFrequency, formatDuration, formatDays, formatDate, addDays,
   emptyRecord, patientHistory, normalizePhone, pruneAcknowledgements, shiftAcknowledgements,
-  formatAge, brandOf, useOf,
+  formatAge, brandOf, useOf, recordAllergies,
 } from './clinical.js';
 import { noteWords, complaintsFrom } from './parser.js';
 import {
@@ -1567,12 +1567,13 @@ function setPath(obj, path, value) {
 // Age: a number and a months/years choice. A baby's age (under 2, not whole years) is shown in months.
 function ageInputs(age) {
   const n = age == null || age === '' ? null : Number(age);
-  const months = n != null && n < 2 && !Number.isInteger(n);
-  const shown = n == null ? '' : months ? Math.round(n * 12) : n;
+  const days = n != null && n > 0 && n < 1 / 12;
+  const months = !days && n != null && n < 2 && !Number.isInteger(n);
+  const shown = n == null ? '' : days ? Math.round(n * 365) : months ? Math.round(n * 12) : n;
   return `<div class="f f-age"><label for="age-value">Age</label><div class="age-pair">
       <input id="age-value" data-path="patient.age" type="number" min="0" max="120" step="any" value="${shown}" aria-label="Age">
-      <select id="age-unit" data-path="patient.age" aria-label="Age in months or years">
-        <option value="years"${months ? '' : ' selected'}>years</option><option value="months"${months ? ' selected' : ''}>months</option>
+      <select id="age-unit" data-path="patient.age" aria-label="Age in years, months or days">
+        <option value="years"${months || days ? '' : ' selected'}>years</option><option value="months"${months ? ' selected' : ''}>months</option><option value="days"${days ? ' selected' : ''}>days</option>
       </select></div></div>`;
 }
 
@@ -1586,7 +1587,8 @@ function onFieldInput(e) {
   else if (path === 'patient.age') {
     // Age box + months/years: stored in years (6 months = 0.5).
     const n = $('#age-value')?.value ?? '';
-    value = n === '' ? null : (($('#age-unit')?.value === 'months') ? Math.round((Number(n) / 12) * 100) / 100 : Number(n));
+    const unit = $('#age-unit')?.value;
+    value = n === '' ? null : unit === 'months' ? Math.round((Number(n) / 12) * 100) / 100 : unit === 'days' ? Math.round((Number(n) / 365) * 1000) / 1000 : Number(n);
   }
   else if (el.type === 'number') value = el.value === '' ? null : Number(el.value);
   else value = el.value;
@@ -1727,7 +1729,9 @@ function updateIssues() {
     const ok = !v.ok ? '' : d.kind === 'intake'
       ? `<div class="issue issue-ok">✔ Ready to send. ${v.warnings.length ? 'Check the warnings below, then say “Send”.' : 'Say “Send” or tap Send to doctor.'}</div>`
       : `<div class="issue issue-ok">✔ Ready to save. ${v.warnings.length ? 'Check the warnings below, then say “Save”.' : 'Say “Save” to send it to the nurse for printing.'}</div>`;
-    box.innerHTML = ok
+    // The allergies on record, always in view while the medicines are chosen (and on the printout).
+    const allergies = recordAllergies(d);
+    box.innerHTML = (allergies.length ? `<div class="issue issue-allergy">⚠ Allergic to: ${esc(allergies.join(', '))}</div>` : '') + ok
       + v.blocking.map((b) => (b.ack
         ? `<div class="issue issue-block issue-ack"><span>⚠ ${esc(b.message)}</span>${b.suggest ? `<button type="button" class="btn btn-sm ack-btn use-dose" data-use-dose="${b.medIndex}:${b.suggest.strength}">Use ${esc(b.suggest.strength)} mg</button>` : ''}<button type="button" class="btn btn-sm ack-btn" data-ack="${esc(b.key)}">I've checked</button></div>`
         : `<div class="issue issue-block">✖ ${esc(b.message)}</div>`)).join('')
@@ -1971,10 +1975,11 @@ function handleCommand(text, { quiet = false, cmd: given } = {}) {
       break;
     }
     case 'note': {
-      // Keep the doctor's own words (and script) for the note, not the romanized form.
-      const own = noteWords(text).trim() || cmd.text;
-      d.notes = d.notes ? `${d.notes}\n${own}` : own;
-      reply = 'Note added';
+      // Keep the doctor's own words (and script) for the note, not the romanized form. An allergy is kept as
+      // "Allergic to …", the form the allergy check reads.
+      const own = cmd.allergy ? cmd.text : (noteWords(text).trim() || cmd.text);
+      if (!String(d.notes || '').split('\n').includes(own)) d.notes = d.notes ? `${d.notes}\n${own}` : own;
+      reply = cmd.allergy ? `Noted: ${own}` : 'Note added';
       break;
     }
     case 'repeatLast': {
@@ -2039,6 +2044,19 @@ function handleCommand(text, { quiet = false, cmd: given } = {}) {
       break;
     }
     case 'setDuration': {
+      if (cmd.all) {
+        // "all for 5 days": every medicine except those to continue (a long-term medicine keeps going).
+        const set = [];
+        d.medications.forEach((x, i) => {
+          if (x.ongoing) return;
+          clearUnclear(`medications.${i}.durationDays`);
+          x.durationDays = cmd.days;
+          set.push(x.drug);
+        });
+        const kept = d.medications.filter((x) => x.ongoing).map((x) => x.drug);
+        reply = set.length ? `${set.join(', ')} for ${formatDays(cmd.days)}${kept.length ? `; ${kept.join(', ')} continued` : ''}` : 'Every medicine is to be continued';
+        break;
+      }
       const m = d.medications[cmd.index];
       clearUnclear(`medications.${cmd.index}.durationDays`);
       m.durationDays = cmd.days;
@@ -2449,6 +2467,7 @@ function renderRx() {
         <div><strong>${esc(p.name || '—')}</strong>${p.age != null && p.age !== '' ? ` · ${esc(formatAge(p.age))}` : ''}${p.sex ? ` · ${esc(p.sex)}` : ''}</div>
         <div>${formatDate(when)} · ${timeOf(when)}</div>
       </div>
+      ${recordAllergies(rec).length ? `<p class="rx-allergy"><span class="rx-label">Allergies</span>⚠ ${esc(recordAllergies(rec).join(', '))}</p>` : ''}
       ${line('Complaints', (rec.complaints || []).map((c) => c.symptom + (c.durationDays ? ` (${formatDays(c.durationDays)})` : '')).join(', '))}
       ${line('Findings', (rec.findings || []).join(', '))}
       ${line('Diagnosis', rec.diagnosis)}
@@ -2841,7 +2860,7 @@ function cardLangFor(rec) {
   return shortLang(a?.language || rec.intakeLanguage || rec.language || state.settings.language);
 }
 
-const doseCount = (n) => (n === 0.5 ? '½' : n === 1.5 ? '1½' : n === 2.5 ? '2½' : String(n));
+const doseCount = (n) => (n === 0.25 ? '¼' : n === 0.5 ? '½' : n === 1.5 ? '1½' : n === 2.5 ? '2½' : String(n));
 const SLOT_ICONS = ['☀️', '🌤️', '🌇', '🌙'];
 const PC_HEAD = {
   en: { title: 'How to take your medicines', med: 'Medicine', food: 'Food', days: 'How long', scan: 'Scan with any phone to hear this in Hindi, Telugu or English' },

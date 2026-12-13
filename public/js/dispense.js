@@ -113,6 +113,32 @@ export function checkDispense(record, said) {
     });
   }
 
+  // A box ClinVox does not know, said with its strength ("Ecosprin 75", "Shelcal 500"): it is not this
+  // prescription's, so the pharmacist is stopped, not told "I did not hear a medicine name".
+  if (!items.length) {
+    const box = text.match(/\b([a-z][a-z-]{2,}(?:\s+[a-z][a-z-]{1,})?)\s+(\d+(?:\.\d+)?)\s*(?:mg|mcg|ml|g|iu)?\b/);
+    const name = box && box[1].split(/\s+/).filter((w) => !/^(?:tab|tablet|tablets|cap|capsule|syrup|strip|strips|box|of|the|and|two|one|three)$/.test(w)).join(' ');
+    if (name && name.length >= 3) {
+      const said = `${name.replace(/\b[a-z]/g, (c) => c.toUpperCase())} ${box[2]}`;
+      // A medicine outside the drug list that the doctor prescribed and confirmed ("Shelcal 500"): check it by name.
+      const k = meds.findIndex((m) => lower(m.drug) === name || lower(m.spoken) === name);
+      if (k >= 0) {
+        const m = meds[k];
+        const same = !(Number(m.strength) > 0) || Number(m.strength) === Number(box[2]);
+        items.push(same
+          ? { level: 'check', status: 'unlisted-match', said, medIndex: k, message: `Check the box: ${said} is on the prescription as ${label(m)} ${strengthText(m)} (not in the ClinVox drug list).`, say: `${said} is on the prescription. Check the box against it.` }
+          : { level: 'stop', status: 'wrong-strength', said, medIndex: k, message: `STOP: wrong strength. The prescription is ${label(m)} ${strengthText(m)}, not ${box[2]}.`, say: `Stop. Wrong strength. The prescription is ${spokenLabel(m)} ${strengthText(m)}.` });
+        if (same) matched.add(k); else stopped.add(k);
+      } else {
+        items.push({
+          level: 'stop', status: 'not-prescribed', said,
+          message: `STOP: ${said} is not on this prescription (and not in the ClinVox drug list): check the generic name on the box.`,
+          say: `Stop. ${said} is not on this prescription. Check the generic name on the box.`,
+        });
+      }
+    }
+  }
+
   const pending = meds.filter((m, k) => !matched.has(k)).map((m) => `${label(m)} ${strengthText(m)}`.trim());
   const verdict = !items.length ? 'empty' : items.some((x) => x.level === 'stop') ? 'stop' : items.some((x) => x.level === 'check') ? 'check' : 'ok';
   const speech = !items.length

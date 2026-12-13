@@ -13,7 +13,7 @@ const UI = {
   en: { play: '▶ Listen to all', stop: '⏹ Stop', one: '▶ Listen', advice: 'Advice', noVoice: 'This phone has no English voice: please read below.' },
 };
 const ICONS = ['☀️', '🌤️', '🌇', '🌙'];
-const count = (n) => (n === 0.5 ? '½' : n === 1.5 ? '1½' : n === 2.5 ? '2½' : String(n));
+const count = (n) => (n === 0.25 ? '¼' : n === 0.5 ? '½' : n === 1.5 ? '1½' : n === 2.5 ? '2½' : String(n));
 
 const rx = unpackRx(location.hash.slice(1));
 let lang = rx?.lang || 'hi';

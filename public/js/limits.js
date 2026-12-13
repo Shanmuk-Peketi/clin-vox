@@ -30,6 +30,17 @@ export const DOSE_LIMITS = {
   Olmesartan: { maxDaily: 40, unit: 'mg' }, // label: 20 mg once daily, max 40 mg/day
   Olanzapine: { maxDaily: 20, unit: 'mg' }, // label: 5-20 mg once daily
   Linagliptin: { maxDaily: 5, unit: 'mg' }, // label: 5 mg once daily
+  // The rest of the formulary, so a tenfold slip ("Amoxicillin 5000 mg") always needs the doctor's yes.
+  Amoxicillin: { maxDaily: 3000, unit: 'mg' }, // NFI/BNF: 250-500 mg every 8 h, up to 1 g every 8 h in severe infection
+  // The tablet strength (amoxicillin + clavulanic acid, "625"): 625 mg every 8 h or 1 g every 12 h.
+  'Amoxicillin + Clavulanic acid': { maxDaily: 3000, unit: 'mg' },
+  Azithromycin: { maxDaily: 1000, unit: 'mg' }, // NFI: 500 mg once daily for 3 days; enteric fever up to 1 g/day
+  Doxycycline: { maxDaily: 200, unit: 'mg' }, // NFI/BNF: 200 mg on day 1, then 100-200 mg daily
+  Metronidazole: { maxDaily: 2400, unit: 'mg' }, // NFI/BNF: 400 mg every 8 h; amoebic dysentery 800 mg every 8 h
+  Salbutamol: { maxDaily: 32, unit: 'mg' }, // BNF (oral): 2-4 mg 3-4 times daily, max 8 mg four times daily
+  Clonidine: { maxDaily: 2.4, unit: 'mg' }, // label (hypertension): 0.1-0.3 mg twice daily, max 2.4 mg/day
+  Hydroxyzine: { maxDaily: 100, unit: 'mg' }, // BNF: 25 mg up to 3-4 times daily, max 100 mg/day
+  Hydralazine: { maxDaily: 300, unit: 'mg' }, // label (hypertension): up to 300 mg/day in divided doses
   // Vitamin D3 60,000 IU is a weekly (or single loading) dose in Indian practice, never daily.
   'Vitamin D3': { unit: 'IU', frequencies: ['once weekly', 'once (stat)'] },
 };
@@ -63,13 +74,14 @@ export function dosesPerDay(m) {
 
 // Tablets per dose, read from the instructions ("2 tablets per dose", "half tablet per dose").
 // A count above 4 is a total quantity, not a dose, and is ignored. Default: one.
-const TABLETS_RE = /(?:^|[^\w.])(one and a half|one and half|1 and a half|1\.5|half|1\/2|½|\d+(?:\.\d+)?|one|two|three|four)\s*(?:a\s+)?(?:tablets?|tabs?|capsules?|caps?)\b/gi;
+const TABLETS_RE = /(?:^|[^\w.])(one and a half|one and half|1 and a half|1\.5|quarter|1\/4|¼|half|1\/2|½|\d+(?:\.\d+)?|one|two|three|four)\s*(?:a\s+)?(?:tablets?|tabs?|capsules?|caps?)\b/gi;
 // Caps and daily totals ("max 4 tablets a day", "not more than 4 tablets", "3 tablets a day") are not a dose.
 const COUNT_WORD = '(?:one and a half|one and half|1 and a half|half|\\d+(?:\\.\\d+)?|one|two|three|four|five|six)';
 const CAP_OR_TOTAL_RE = new RegExp(`(?:\\b(?:max(?:imum)?(?:\\s+of)?|not more than|no more than|up ?to|at most)\\s+${COUNT_WORD}\\s*(?:tablets?|tabs?|capsules?|caps?)\\b(?:\\s*(?:a|per|in a)\\s*day|\\s*daily)?|${COUNT_WORD}\\s*(?:tablets?|tabs?|capsules?|caps?)\\s*(?:(?:a|per|in a)\\s*day|daily)\\b)`, 'gi');
 const tabletWord = (w) => {
   w = w.toLowerCase();
-  const n = /half/.test(w) && w !== 'half' ? 1.5 : w === 'half' || w === '1/2' || w === '½' ? 0.5 : COUNT_WORDS[w] || Number(w);
+  const n = /half/.test(w) && w !== 'half' ? 1.5 : w === 'half' || w === '1/2' || w === '½' ? 0.5
+    : w === 'quarter' || w === '1/4' || w === '¼' ? 0.25 : COUNT_WORDS[w] || Number(w);
   return n > 0 && n <= 4 ? n : 1;
 };
 export function tabletsPerDose(instructions) {
@@ -185,6 +197,20 @@ const FILLER = new Set(['se', 'ki', 'ka', 'ke', 'ko', 'tho', 'ku', 'is', 'has', 
 
 const isClassWord = (w) => ALLERGY_CLASSES.some((c) => c.said.test(w));
 
+// Words about the patient, not the allergen: "Sita 40 female allergic to sulfa", "45 years old, penicillin allergy".
+const NOT_ALLERGEN = new Set(['male', 'female', 'm', 'f', 'man', 'woman', 'boy', 'girl', 'baby', 'child', 'mahila', 'purush', 'ladka', 'ladki',
+  'he', 'she', 'they', 'years', 'year', 'yrs', 'yr', 'old', 'months', 'month', 'weeks', 'week', 'days', 'day', 'din', 'saal', 'varsham', 'case', 'k/c', 'c/o']);
+
+// The allergen as the review screen and the printout show it: the words after "allergic to" when there are any (the
+// words before belong to the sentence: "fever 3 days patient is allergic to penicillin"), otherwise the words before
+// "allergy" after the last word about the patient. The allergy check still reads every word (tokens).
+function shownAllergen(phrase, lead) {
+  let words = phrase.slice(lead);
+  if (!words.length) words = phrase.slice(phrase.reduce((at, w, i) => (NOT_ALLERGEN.has(w) ? i : at), -1) + 1);
+  // Two allergen classes are two allergies: "sulfa, penicillin", not "sulfa penicillin".
+  return words.join(words.length > 1 && words.every(isClassWord) ? ', ' : ' ');
+}
+
 function tokenize(text) {
   return String(text || '').toLowerCase().match(/[\p{L}\p{M}\p{N}][\p{L}\p{M}\p{N}'/+-]*|[.;,!?\n:।-]/gu) || [];
 }
@@ -212,6 +238,7 @@ export function findAllergies(texts) {
       if (NEGATION.has(t[n]) || NEGATION_AFTER.has(t[connected ? j : k + 1])) return;
       const stop = before.reduce((at, w, i) => (BACK_STOP.has(w) ? i : at), -1);
       const phrase = before.slice(stop + 1).filter((w) => !FILLER.has(w));
+      const lead = phrase.length;
       // After the word only when it is connected ("allergic TO penicillin", "Allergies: sulfa"),
       // so "allergic rhinitis" or "allergy ke liye cetirizine" name no allergen.
       if (connected) {
@@ -228,7 +255,7 @@ export function findAllergies(texts) {
           if (!FILLER.has(w)) { phrase.push(w); words++; }
         }
       }
-      if (phrase.length) out.push({ tokens: phrase, text: phrase.join(' ') });
+      if (phrase.length) out.push({ tokens: phrase, text: phrase.join(' '), shown: shownAllergen(phrase, lead) });
     });
   }
   return out;
@@ -290,8 +317,10 @@ const ADULT_WEIGHT = 40;
  */
 export function weightFromFindings(findings) {
   for (const f of Array.isArray(findings) ? findings : []) {
-    const m = String(f || '').match(/\b(?:weight|wt|wgt)\b\D{0,6}?(\d{1,3}(?:\.\d{1,2})?)\s*(?:kg|kgs|kilos?|kilograms?)?\b/i);
-    if (m && Number(m[1]) > 0 && Number(m[1]) < 250) return Number(m[1]);
+    const m = String(f || '').match(/\b(?:weight|wt|wgt)\b\D{0,6}?(\d{1,3}(?:\.\d{1,2})?)\s*(kg|kgs|kilos?|kilograms?|lbs?|pounds?)?\b/i);
+    // A weight typed in pounds ("Wt 40 lb") is converted, so a child's dose is checked against kg.
+    const kg = m && /^(?:lbs?|pounds?)$/i.test(m[2] || '') ? Math.round(Number(m[1]) * 0.45359237 * 10) / 10 : m ? Number(m[1]) : 0;
+    if (kg > 0 && kg < 250) return kg;
   }
   return null;
 }

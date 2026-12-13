@@ -181,6 +181,9 @@ export function normalizeText(input) {
     return /^[6-9]\d{9}$/.test(ds.join('')) ? ` ${ds.join('')}` : m;
   });
   t = bpWords(t);
+  // A count before "times" is never part of the dose: "six fifty three times a day" is 650 three times a day
+  // (not 59), "five hundred three times a day" is 500 (not 503), "two fifty two times" is 250 twice (not 54).
+  t = t.replace(/\b(one|two|three|four|five|six)(\s+times?\b)/gi, (m, n, rest) => `${EN_UNITS[n.toLowerCase()]}${rest}`);
   t = t.replace(EN_NUMBER_RE, (m) => String(wordsToNumber(m)));
   t = bpDigits(t);
   // Phone digits said in groups ("98 76 54 32 10", "9 8 7 6 5 4 3 2 1 0"): one 10-digit number.
@@ -208,13 +211,14 @@ export function normalizeText(input) {
 // ---------- medicine attributes ----------
 const FREQ_RULES = [
   { re: /\b(?:after every (?:episode|loose (?:motion|stool)|vomit(?:ing)?|stool)|har (?:baar|dast|ulti) ke baad)\b/i, out: { frequency: 'after every episode', asNeeded: true } },
-  { re: /\b(?:once (?:a|per) week|once in an? week|once weekly|weekly|hafte mein ek baar|hafte mein 1 baar|1 hafte mein 1 baar|vaaraniki okasari)\b/i, out: { frequency: 'once weekly' } },
+  { re: /\b(?:once (?:a|per) week|once in an? week|once weekly|weekly|(?:one|1) time (?:a|per|in an?) week|hafte mein ek baar|hafte mein 1 baar|1 hafte mein 1 baar|vaaraniki okasari)\b/i, out: { frequency: 'once weekly' } },
   { re: /\b(?:sos|s\.o\.s|esaoes|esoes|prn|as needed|as required|when needed|if needed|when required|if required|whenever needed|zaroorat (?:ho )?(?:to|par)|zarurat (?:ho )?(?:to|par)|avasaram (?:aite|ayite)|avasaramaite|(?:when|if) (?:there is |he has |she has |having )?(?:fever|pain|headache)|(?:bukhar|bukhaar|dard|jwaram|noppi) (?:ho to|ho tab|aaye to|aane par|vaste|unte|vasthe))\b/i, out: { asNeeded: true } },
-  { re: /\b(?:qid|q\.i\.d|qds|four times(?: a| per)? day|four times daily|4 times(?: a| per)? day|4 times daily|4 (?:baar|bar|sarlu|sarle|sarla)|every 6 hours|6 hourly|q6h)\b/i, out: { frequency: 'four times daily' } },
-  { re: /\b(?:every 8 hours|8 hourly|q8h|tds|t\.d\.s|tid|t\.i\.d|thrice(?: a day| daily)?|three times(?: a| per)? day|three times daily|3 times(?: a| per)? day|3 times daily|3 (?:baar|bar|sarlu|sarle|sarla)|subah[\s,-]+(?:(?:aur|and)\s+)?dopahar[\s,-]+(?:(?:aur|and)\s+)?(?:shaam|sham|raat)|morning,? afternoon,? (?:and )?(?:night|evening)|udayam[\s,-]+madhyahnam[\s,-]+(?:mariyu\s+)?(?:raatri|ratri|sayantram))\b/i, out: { frequency: 'three times daily' } },
-  { re: /\b(?:every 12 hours|12 hourly|q12h|bd|b\.d|bid|b\.i\.d|twice(?: a day| daily)?|two times(?: a| per)? day|2 times(?: a| per)? day|2 times daily|2 (?:baar|bar|sarlu|sarle|sarla)|morning and (?:night|evening)|subah[\s,-]+(?:(?:aur|and|or)\s+)?(?:shaam|sham|raat)|(?:udayam|podduna)[\s,-]+(?:(?:mariyu|and)\s+)?(?:sayantram|saayantram|raatri|ratri))\b/i, out: { frequency: 'twice daily' } },
+  // A bare "3 times" ("after food 3 times for 2 weeks") is a day's count, never "3 times a week".
+  { re: /\b(?:qid|q\.i\.d|qds|four times(?: a| per)? day|four times daily|4 times(?: a| per)? day|4 times daily|4 (?:baar|bar|sarlu|sarle|sarla)|every 6 hours|6 hourly|q6h|4 times(?! (?:a|per|in an?|every) (?:weeks?|months?)\b))\b/i, out: { frequency: 'four times daily' } },
+  { re: /\b(?:every 8 hours|8 hourly|q8h|tds|t\.d\.s|tid|t\.i\.d|thrice(?: a day| daily)?|three times(?: a| per)? day|three times daily|3 times(?: a| per)? day|3 times daily|3 (?:baar|bar|sarlu|sarle|sarla)|subah[\s,-]+(?:(?:aur|and)\s+)?dopahar[\s,-]+(?:(?:aur|and)\s+)?(?:shaam|sham|raat)|morning,? afternoon,? (?:and )?(?:night|evening)|udayam[\s,-]+madhyahnam[\s,-]+(?:mariyu\s+)?(?:raatri|ratri|sayantram)|3 times(?! (?:a|per|in an?|every) (?:weeks?|months?)\b))\b/i, out: { frequency: 'three times daily' } },
+  { re: /\b(?:every 12 hours|12 hourly|q12h|bd|b\.d|bid|b\.i\.d|twice(?: a day| daily)?|two times(?: a| per)? day|2 times(?: a| per)? day|2 times daily|2 (?:baar|bar|sarlu|sarle|sarla)|morning and (?:night|evening)|subah[\s,-]+(?:(?:aur|and|or)\s+)?(?:shaam|sham|raat)|(?:udayam|podduna)[\s,-]+(?:(?:mariyu|and)\s+)?(?:sayantram|saayantram|raatri|ratri)|2 times(?! (?:a|per|in an?|every) (?:weeks?|months?)\b))\b/i, out: { frequency: 'twice daily' } },
   { re: /\b(?:hs|h\.s|at bed ?time|bed ?time|at night|raat ko|raatri|rathri|rathiri|ratri|ratri ki|raatriki|once at night)\b/i, out: { frequency: 'at bedtime' } },
-  { re: /\b(?:every 24 hours|24 hourly|q24h|od|o\.d|once(?: a| per)? day|once daily|daily once|one time(?: a| per)? day|1 (?:baar|bar|sarlu)|roju okasari|okasari|once|daily)\b/i, out: { frequency: 'once daily' } },
+  { re: /\b(?:every 24 hours|24 hourly|q24h|od|o\.d|once(?: a| per)? day|once daily|daily once|(?:one|1) time(?: a| per)? day|1 (?:baar|bar|sarlu)|roju okasari|okasari|once|daily)\b/i, out: { frequency: 'once daily' } },
   { re: /\b(?:stat|immediately)\b/i, out: { frequency: 'once (stat)' } },
 ];
 
@@ -224,7 +228,41 @@ const INSTR_RULES = [
   { re: /\b(?:after every (?:episode|loose (?:motion|stool)|vomit(?:ing)?|stool)|har (?:baar|dast|ulti) ke baad)\b/i, text: 'after every episode' },
   { re: /\b(?:in the morning|every morning|morning|subah|subha|udayam|podduna|poddunne)\b/i, text: 'in the morning' },
   { re: /\b(?:in the evening|every evening|evening|shaam|sham|sayantram|saayantram)\b/i, text: 'in the evening' },
+  // "… for 5 days, then taper": the taper is part of the order (a steroid stopped at once can harm).
+  { re: /\b(?:then taper(?:ed)?(?: off)?|and taper(?: off)?|taper(?:ing)? (?:off|down|the dose)|then (?:reduce|decrease) (?:gradually|slowly)|gradually (?:reduce|taper))\b/i, text: 'then taper as advised' },
+  // How it is given, when it is not swallowed: printed with the medicine, so "Pantoprazole 40 mg IV" is never
+  // read as a tablet, and eye drops or a gel are never asked for a strength in mg.
+  { re: /\b(?:inj|injection|injectable)\b/i, text: 'injection' },
+  { re: /\b(?:iv|i\.v|intravenous(?:ly)?)\b/i, text: 'IV' },
+  { re: /\b(?:i\.m|intramuscular(?:ly)?)\b|(?<=\b(?:inj|injection)\b.*)\bim\b/i, text: 'IM' },
+  { re: /\beye ?drops?\b/i, text: 'eye drops' },
+  { re: /\bear ?drops?\b/i, text: 'ear drops' },
+  { re: /\b(?:nasal (?:drops?|spray)|nose drops?)\b/i, text: 'in the nose' },
+  // Only where drops or a spray go ("1 drop in each eye"), never a complaint's place ("Cetirizine … itching in
+  // the eyes", "Amoxicillin … infection in the ear" stay tablets): see LOCAL_FORM_RE.
+  { re: /\bin (?:the |both |each )?eyes?\b/i, text: 'eye drops', local: true },
+  { re: /\bin (?:the |both |each )?ears?\b/i, text: 'ear drops', local: true },
+  { re: /\bin (?:the |both |each )?(?:nose|nostrils?)\b/i, text: 'in the nose', local: true },
+  { re: /\b(?:gel|ointment|oint|cream|lotion|apply (?:locally|on the (?:skin|affected (?:area|part)))|local application)\b/i, text: 'apply locally' },
+  { re: /\b(?:inhaler|inhalation|rotacaps?)\b/i, text: 'inhaler' },
+  { re: /\b(?:nebuli[sz]ation|nebuli[sz]e)\b/i, text: 'nebulisation' },
+  { re: /\b(?:sublingual(?:ly)?|under the tongue)\b/i, text: 'under the tongue' },
 ];
+// A dose per kg ("15 mg/kg", "10 mg per kilo"): never a strength of 15 mg. The doctor is asked for the dose in mg.
+const PER_KG_RE = /(\d+(?:\.\d+)?)\s*(?:mg|milligrams?)\s*(?:\/|per|a)\s*(?:kg|kgs|kilo|kilos|kilograms?)\b(?:\s*(?:\/|per|a)\s*day)?/i;
+// One time of day said and no frequency ("Pan 40 before breakfast", "Telma 40 morning"): once a day.
+const ONCE_A_DAY_TIME_RE = /\b(?:in the morning|every morning|morning|subah|udayam|podduna|in the evening|every evening|evening|before breakfast|after breakfast|before lunch|after lunch|before dinner|after dinner)\b/i;
+// The times of day a medicine is taken at. Two or more ("after breakfast and after dinner", "subah dopahar") are
+// never once a day: the doctor is asked how often, as before.
+const DOSE_TIMES = [
+  /\b(?:morning|subah|subha|udayam|podduna|poddunne|breakfast)\b/i,
+  /\b(?:afternoon|noon|dopahar|madhyahnam|lunch)\b/i,
+  /\b(?:evening|shaam|sham|sayantram|saayantram)\b/i,
+  /\b(?:night|raat|raatri|ratri|rathri|dinner|supper)\b/i,
+];
+// Drops or a spray, for "in the eye/ear/nose" to be where the medicine goes; a tablet, capsule or syrup never is.
+const LOCAL_FORM_RE = /\b(?:drops?|instil+|spray|sprays|ointment|oint)\b/i;
+const ORAL_FORM_RE = /\b(?:tab|tabs|tablets?|cap|caps|capsules?|syrup|syp|suspension|orally|by mouth)\b/i;
 
 // "Dolo 650 din mein 3 baar" (Hindi "3 times a day") and "Dolo 650 roju 3 sarlu / roju okasari" (Telugu
 // "daily"): the day word belongs to the frequency, so the number before it is the strength, never a duration.
@@ -236,7 +274,7 @@ const DURATION_RE = new RegExp(`(?:\\b(?:for|x|into|till|upto|up to)\\s*)?(\\d+(
 const DURATION_RE_G = new RegExp(DURATION_RE.source, 'gi');
 const COUNT_RE_G = new RegExp(`\\d+\\s*(?:${COUNT_UNITS})\\b`, 'gi');
 const ONGOING_RE = /\b(?:continue|continued|continuing|jaari|jari|ongoing|long[\s-]?term|life ?long|till next visit|until (?:next )?review|till review|regularly)\b/i;
-const STRENGTH_RE = /(?<![\w.])(\d+(?:\.\d+)?)\s*(mg|milligrams?|mcg|micrograms?|µg|gm|grams?|g|ml|millilit(?:re|er)s?|iu|units?|puffs?)?(?![\w.])/gi;
+const STRENGTH_RE = /(?<![\w.])(\d+(?:\.\d+)?)\s*(mg|milligrams?|mcg|micrograms?|µg|gm|grams?|g|ml|millilit(?:re|er)s?|iu|units?|puffs?|drops?)?(?![\w.])/gi;
 const FREQ_BY_COUNT = { 1: 'once daily', 2: 'twice daily', 3: 'three times daily', 4: 'four times daily' };
 
 // Dosing patterns: 1-0-1, 1-1-1-1, and halves (1/2-0-1/2, ½-0-½). Anything else that looks like a
@@ -335,7 +373,8 @@ function addInstruction(med, text) {
 const AMBIGUOUS_DOSE_RE = /(?<![\w.:])(?:\d{1,2}:\d{2}|[1-9]\d?\.\d0|[1-9]\s+[1-9]0(?=\s*(?:mg|mcg|ml|gm|g|iu)\b))(?![\w.:])\s*(mg|mcg|ml|gm|g|iu)?\b/gi;
 
 function pickStrength(text) {
-  const cleaned = text.replace(DURATION_RE_G, ' ').replace(COUNT_RE_G, ' ');
+  // "every 6 hours", "6 hourly", "q6h" are how often, never a strength of 6.
+  const cleaned = text.replace(DURATION_RE_G, ' ').replace(COUNT_RE_G, ' ').replace(/\b(?:every|q)\s*\d+\s*(?:hours?|hrs?|h)\b|\b\d+\s*hourly\b/gi, ' ');
   const hits = [];
   let rest = cleaned;
   for (const m of cleaned.matchAll(new RegExp(AMBIGUOUS_DOSE_RE.source, 'gi'))) {
@@ -410,6 +449,13 @@ export function parseMedication(entry, spoken, segment) {
     return ' '.repeat(all.length);
   });
 
+  // "15 mg/kg": a dose per kg, kept as said for the doctor to work out; never a strength of 15 mg.
+  const perKg = work.match(PER_KG_RE);
+  if (perKg) {
+    addInstruction(med, `${perKg[1]} mg/kg per dose`);
+    work = blank(work, perKg.index, perKg.index + perKg[0].length);
+  }
+
   // Tablets per dose. Numbers above 4 stay as they are ("Dolo 650 tab" is a strength).
   const counts = [];
   let dayFreq = '';
@@ -460,7 +506,8 @@ export function parseMedication(entry, spoken, segment) {
     addInstruction(med, 'after food');
     return ' '.repeat(all.length);
   });
-  for (const rule of INSTR_RULES) if (rule.re.test(work)) addInstruction(med, rule.text);
+  const local = LOCAL_FORM_RE.test(segment) && !ORAL_FORM_RE.test(segment);
+  for (const rule of INSTR_RULES) if (rule.re.test(work) && (!rule.local || local)) addInstruction(med, rule.text);
   if (med.instructions.includes('after every episode')) med.instructions = med.frequency === 'after every episode' ? '' : 'after every episode';
   // "Pan D 1 daily", "Pan D 2 times a day": a bare 1-4 before "daily"/"times" is how many, not a strength,
   // unless it is one of the medicine's real strengths ("Glimepiride 1 daily" stays 1 mg).
@@ -471,7 +518,13 @@ export function parseMedication(entry, spoken, segment) {
   const s = pickStrength(work);
   med.strength = s.value;
   med.unit = s.unit;
+  // "2 puffs" already says inhaler.
+  if (med.unit === 'puffs') med.instructions = med.instructions.split(', ').filter((x) => x !== 'inhaler').join(', ');
   if (med.asNeeded && !med.frequency) med.frequency = 'as needed (SOS)';
+  // A named medicine with one time of day and no frequency is once a day ("Pan 40 before breakfast"). Not for
+  // details said on their own on the review screen ("in the morning" there only sets the instruction).
+  if (!med.frequency && !med.asNeeded && String(spoken || '').trim() && ONCE_A_DAY_TIME_RE.test(` ${segment} `)
+    && DOSE_TIMES.filter((re) => re.test(segment)).length === 1) med.frequency = 'once daily';
   if (unclear) {
     med.frequency = '';
     med.asNeeded = false;
@@ -719,8 +772,14 @@ function detectFindings(clause) {
   if ((m = clause.match(new RegExp(`\\b(?:spo2|sp o2|oxygen|saturation)${VITAL_LINK}(\\d{2,3})\\b`, 'i')))) out.push(`SpO2 ${m[1]}%`);
   if ((m = clause.match(new RegExp(`\\b(?:pulse(?: rate)?|heart rate)${VITAL_LINK}(\\d{2,3})\\b`, 'i')))) out.push(`Pulse ${m[1]}/min`);
   if ((m = clause.match(new RegExp(`\\b(?:respiratory rate|resp rate|breathing rate|rr)${VITAL_LINK}(\\d{1,2})\\b`, 'i')))) out.push(`RR ${m[1]}/min`);
-  if ((m = clause.match(new RegExp(`\\b(?:weight|wt|vajan|vazan|baruvu)${VITAL_LINK}(\\d{1,3}(?:\\.\\d)?)\\s*(?:kg|kgs|kilo|kilos|kilograms?)?\\b`, 'i')))) out.push(`Weight ${m[1]} kg`);
-  if ((m = clause.match(new RegExp(`\\b(?:height|ht)${VITAL_LINK}(\\d{2,3}(?:\\.\\d)?)\\s*(?:cm|cms|centimet(?:er|re)s?)?\\b`, 'i'))) && Number(m[1]) >= 40) out.push(`Height ${m[1]} cm`);
+  // A weight in pounds is converted: "Weight 150 pounds" read as 150 kg would skew every child dose check.
+  if ((m = clause.match(new RegExp(`\\b(?:weight|wt|vajan|vazan|baruvu)${VITAL_LINK}(\\d{1,3}(?:\\.\\d)?)\\s*(?:lbs?|pounds?)\\b`, 'i')))) {
+    out.push(`Weight ${Math.round(Number(m[1]) * 0.45359237 * 10) / 10} kg (${m[1]} lb)`);
+  } else if ((m = clause.match(new RegExp(`\\b(?:weight|wt|vajan|vazan|baruvu)${VITAL_LINK}(\\d{1,3}(?:\\.\\d)?)\\s*(?:kg|kgs|kilo|kilos|kilograms?)?\\b`, 'i')))) out.push(`Weight ${m[1]} kg`);
+  // Height in feet and inches, as most patients say it ("5 feet 6 inches", "5 ft 6"), in cm.
+  if ((m = clause.match(new RegExp(`\\b(?:height|ht)${VITAL_LINK}([3-7])\\s*(?:feet|foot|ft)(?:\\s*(?:and\\s*)?(\\d{1,2})\\s*(?:inches|inch|in)?)?(?![\\d.])`, 'i'))) && !(Number(m[2]) > 11)) {
+    out.push(`Height ${Math.round(Number(m[1]) * 30.48 + Number(m[2] || 0) * 2.54)} cm (${m[1]} ft${m[2] ? ` ${m[2]} in` : ''})`);
+  } else if ((m = clause.match(new RegExp(`\\b(?:height|ht)${VITAL_LINK}(\\d{2,3}(?:\\.\\d)?)\\s*(?:cm|cms|centimet(?:er|re)s?)?\\b`, 'i'))) && Number(m[1]) >= 40) out.push(`Height ${m[1]} cm`);
   return out;
 }
 
@@ -813,6 +872,12 @@ function detectSex(text) {
 }
 
 function extractName(clause, hasPrefix) {
+  // "Baby of Lakshmi" (a newborn is registered by the mother's name), "B/O Lakshmi", "baby girl of Lakshmi".
+  const babyOf = clause.replace(NAME_PREFIX, '').trim().match(/^(?:baby|b\/o|bo)\s+(?:(?:boy|girl)\s+)?of\s+(.+)$|^b\/o\s+(.+)$/i);
+  if (babyOf) {
+    const r = extractName(babyOf[1] || babyOf[2], true);
+    return { ...r, name: r.name ? `Baby of ${r.name}` : '' };
+  }
   let c = clause.replace(NAME_PREFIX, '').trim().replace(HONORIFIC_PRE, '');
   const tokens = c.split(/\s+/);
   const nameTokens = [];
@@ -847,12 +912,29 @@ function extractName(clause, hasPrefix) {
   } else if (restTokens[0] && /^\d{1,3}(?:\.\d)?$/.test(restTokens[0]) && Number(restTokens[0]) <= 120) {
     age = Number(restTokens.shift());
   }
-  return { name: titleCase(name), age, rest: restTokens.join(' ') };
+  // "K Srinivas" → "K. Srinivas": an initial keeps its full stop.
+  return { name: titleCase(name).replace(/\b([A-Z])\s(?=[A-Z])/g, '$1. '), age, rest: restTokens.join(' ') };
 }
 
 const IGNORABLE = /^(?:prescribe[ds]?|start(?:ed)?|give|given|rx|medicines?|medications?|advised|advice|plan|treatment|tab|tablets?|caps?|take|and|aur|so|ok|okay)$/i;
 
+// A newborn's age in days or weeks: "10 days old", "2 weeks old", "10 din ka". Stored in years (10 days = 0.027).
+const AGE_DAYS_RE = /\b(\d{1,2})\s*(days?|din|dino|weeks?|hafte|hafta)\s*(?:old|ka|ki|ke|baby|bachcha)\b/i;
+// "10 days old" is a newborn's age only in the patient's own details: with "baby" / "newborn" / a "Baby of …"
+// name, or said on its own right after the name. Next to a complaint it is how long the complaint has lasted
+// ("cough 1 week old", "bukhar 3 din ka hai", "3 days old cough"), never the age.
+const NEWBORN_RE = /\b(?:baby|b\/o|newborn|new born|neonate|infant|bachcha|bacha|shishu|pasibidda)\b/i;
+function isNewbornAge(c, dm, raw, name, nameHere, idx) {
+  const before = c.slice(0, dm.index);
+  if (detectSymptoms(before).length) return false;
+  if (NEWBORN_RE.test(raw) || /^(?:baby of|newborn)\b/i.test(name || '')) return true;
+  if (!/\bold\b/i.test(dm[0]) || detectSymptoms(c.slice(dm.index + dm[0].length)).length) return false;
+  return !before.replace(SEX_WORDS, ' ').replace(/[\s,]+/g, '') && (nameHere || idx <= 2);
+}
+
 function parseHeader(header, expectName = true) {
+  // "K. Srinivas": the full stop after an initial does not end the clause (it would leave "K" as the name).
+  header = header.replace(/(^|[\s,])([a-z])\.(?=\s*(?:[a-z]{2,}\b|[a-z]\.))/gi, '$1$2 ');
   const patient = { name: '', age: null, sex: detectSex(header) };
   const complaints = [];
   const findings = [];
@@ -862,6 +944,7 @@ function parseHeader(header, expectName = true) {
   const clauses = header.split(CLAUSE_SPLIT).map((s) => s.trim()).filter(Boolean);
   clauses.forEach((raw, idx) => {
     let c = raw;
+    let nameHere = false;
     if (expectName && !patient.name) {
       const hasPrefix = NAME_PREFIX.test(c);
       if (hasPrefix || idx === 0) {
@@ -870,7 +953,15 @@ function parseHeader(header, expectName = true) {
           patient.name = r.name;
           if (r.age != null && patient.age == null) patient.age = r.age;
           c = r.rest;
+          nameHere = true;
         }
+      }
+    }
+    if (patient.age == null) {
+      const dm = c.match(AGE_DAYS_RE);
+      if (dm && isNewbornAge(c, dm, raw, patient.name, nameHere, idx)) {
+        patient.age = Math.round((Number(dm[1]) * (/^(?:weeks?|hafte|hafta)$/i.test(dm[2]) ? 7 : 1) / 365) * 1000) / 1000;
+        c = c.replace(dm[0], ' ');
       }
     }
     if (patient.age == null) {
@@ -1187,9 +1278,13 @@ export function parseTranscript(transcript, { expectName = true, intake = false 
   const leftovers = [...h.leftovers];
   const meds = mentions.map((mn, i) => {
     const segEnd = i + 1 < mentions.length ? mentions[i + 1].index : text.length;
-    const { own, leftovers: extra } = splitMedicationSegment(text.slice(mn.end, segEnd));
+    // "Injection Ceftriaxone …": "injection" said before the name is this medicine's, never the one before.
+    const FORM_BEFORE = /\b(?:inj|injection)\.?\s*$/i;
+    const seg = text.slice(mn.end, segEnd).replace(FORM_BEFORE, ' ');
+    const form = FORM_BEFORE.test(text.slice(Math.max(0, mn.index - 16), mn.index)) ? ' injection ' : '';
+    const { own, leftovers: extra } = splitMedicationSegment(seg);
     leftovers.push(...extra);
-    return parseMedication(mn.entry, mn.spoken, own);
+    return parseMedication(mn.entry, mn.spoken, form + own);
   });
   // "Amoxicillin 500 mg TDS for 5 days, no, Azithromycin 500 mg OD for 3 days": a medicine followed only by
   // a correction word is replaced by the next one, so it is dropped (never kept next to the new one).
@@ -1228,6 +1323,36 @@ function matchMedicationIndex(spoken, record) {
 // Words that describe a dose or its timing: never the start of a medicine's name.
 // Command verbs: never the start of a medicine's name ("add 1 more" is not a drug called Add).
 const ADD_WORDS = new Set(['add', 'give', 'prescribe', 'start', 'plus', 'more', 'another', 'new']);
+// Words that are never a medicine's name in a command ("all for 5 days", "start again", "start over").
+const NOT_A_MEDICINE = new Set(['all', 'everything', 'both', 'same', 'again', 'over', 'them', 'these', 'those', 'each', 'every', 'rest',
+  'remaining', 'other', 'others', 'medicines', 'tablets', 'whole', 'entire', 'full', 'complete', 'course', 'now', 'yes', 'no', 'sab', 'sabhi', 'anni']);
+const NOT_A_MEDICINE_FILLER = new Set(['of', 'the', 'a', 'and', 'to']);
+// "again", "all of them", "both tablets": no medicine named. "calcium tablets", "iron tablets" are medicines.
+const notAMedicineName = (words) => words.some((w) => NOT_A_MEDICINE.has(w)) && words.every((w) => NOT_A_MEDICINE.has(w) || NOT_A_MEDICINE_FILLER.has(w));
+// "all for 5 days", "all medicines for 1 week", "everything for 5 days", "sab 5 din": the duration of every medicine.
+const ALL_MEDS_DURATION_RE = new RegExp(`^(?:(?:please|ok|okay|and|make|keep|give)\\s+)*(?:all|everything|both|sab|sabhi|anni)(?:\\s+(?:of\\s+)?(?:the\\s+|them\\s*)?(?:medicines?|tablets?|of them)?)?\\s+(?:for\\s+)?(\\d+(?:\\.\\d+)?)\\s*(${TIME_UNITS})\\b`);
+// An allergy said as a command, as a note the allergy check reads: "allergic to sulfa", "patient is allergic to
+// penicillin", "penicillin allergy", "allergies: sulfa, penicillin", "dust se allergy hai" → "Allergic to …";
+// "no known drug allergies", "NKDA" → "No known drug allergies". Null when it is not an allergy.
+const ALLERGY_LEAD = '(?:add\\s+)?(?:an?\\s+)?(?:(?:the\\s+)?patient\\s+(?:is|has)\\s+(?:an?\\s+)?|(?:she|he)\\s+(?:is|has)\\s+(?:an?\\s+)?|(?:known|history of|h\\/o)\\s+)?';
+const ALLERGY_BEFORE_RE = new RegExp(`^${ALLERGY_LEAD}(?:allergic\\s+to|allerg(?:y|ies)\\s*(?:to|of|:|-|is|are)?)\\s*(?:to\\s+|of\\s+)?([a-z].*)$`);
+const ALLERGY_AFTER_RE = new RegExp(`^${ALLERGY_LEAD}([a-z][a-z ,-]{2,40}?)\\s+(?:se\\s+)?allerg(?:y|ic|ies)(?:\\s+(?:hai|undi|he|unnadi))?$`);
+const NO_ALLERGY_RE = /^(?:(?:the\s+)?patient\s+has\s+|(?:she|he)\s+has\s+)?(?:(?:no|nil)\s+(?:history\s+of\s+|h\/o\s+)?(?:known\s+)?(?:drug\s+)?allerg\w*(?:\s+known)?|nkda|(?:known\s+)?(?:drug\s+)?allerg\w*\s*(?:[:-]\s*)?(?:none|nil|no|nothing|not known|nahi|nahin|ledu)(?:\s+(?:hai|he|undi))?)$/;
+export function allergyNote(text) {
+  const t = String(text || '').toLowerCase().replace(/[.!?]+$/, '').trim();
+  if (NO_ALLERGY_RE.test(t)) return 'No known drug allergies';
+  const m = t.match(ALLERGY_BEFORE_RE) || t.match(ALLERGY_AFTER_RE);
+  if (!m) return null;
+  const what = m[1].trim();
+  // "no drug allergies", "allergies none", "nil allergies": no allergen.
+  if (/^(?:no|nil|none|nothing|not known|nahi|nahin|ledu)\b/.test(what)) return 'No known drug allergies';
+  // "cetirizine for allergy", "allergy medicine cetirizine": a medicine for an allergy, not an allergen.
+  if (!what || /\bfor$|^(?:medicines?|tablets?|tabs?|syrups?|drops?|creams?|injections?|treatment|it|this)\b/.test(what)) return null;
+  return `Allergic to ${what}`;
+}
+// How the complaints are going, said after "symptoms" / "complaints": a note, not a complaint.
+// Only when the status is all that was said: "persistent cough", "increased thirst", "reduced appetite" are complaints.
+const COMPLAINT_STATUS_RE = /^(?:(?:are|have|has|is|got|getting|became)\s+)*(?:(?:much|slightly|a little|a bit|somewhat|partially|completely|now)\s+)*(?:improv\w*|better|resolv\w*|subsid\w*|reduc\w*|settl\w*|gone|same|no change|unchanged|worse\w*|persist\w*|continu\w*|ok|okay|fine|normal|decreas\w*|increas\w*|controlled|under control)(?:\s+(?:now|a lot|a little|a bit|slightly|much|than before|as before|since (?:the\s+)?last visit|since yesterday|with (?:the\s+)?(?:medicines?|treatment)|after (?:the\s+)?(?:medicines?|treatment)|completely|partially|well|hai|ho gaya|ho gaye))*$/;
 const DETAIL_WORDS = new Set(`a an the it its this that and also then only ok okay so please take give make change set dose duration strength
   for till upto x at in on of with without before after food meal meals empty stomach morning evening night noon bedtime daily once twice thrice
   times time day days week weeks month months sos stat continue continued jari jaari od bd bid tds tid qid hs ac pc mg ml mcg tablet tablets tab
@@ -1364,9 +1489,21 @@ export function parseCommand(rawText, record) {
   // Checked first so its text is not read as a command.
   let m = t.match(NOTE_COMMAND_RE);
   if (m) return { type: 'note', text: m[1].trim() };
+  // An allergy said on the review screen ("patient is allergic to sulfa", "penicillin allergy", "no known drug
+  // allergies") goes to the notes, which the allergy check reads; otherwise it was "not understood" and lost.
+  const allergy = allergyNote(t);
+  if (allergy) return { type: 'note', text: allergy, allergy: true };
   // "add complaint shoulder and neck stiffness", "complaint …", "c/o …", "symptom …", "takleef …": a complaint, in its words.
   m = t.match(COMPLAINT_COMMAND_RE);
+  // "symptoms improved", "complaints persist": how the complaints are going is a note, not a complaint called "Improved".
+  if (m && COMPLAINT_STATUS_RE.test(m[1].trim())) return { type: 'note', text: t };
   if (m) return { type: 'addComplaint', text: m[1].trim() };
+  // "all for 5 days", "all medicines for 5 days", "everything for 5 days": every medicine, never one called "All".
+  m = t.match(ALL_MEDS_DURATION_RE);
+  if (m) {
+    const days = Math.round(Number(m[1]) * unitToDays(m[2]));
+    if (days > 0 && (record?.medications || []).length) return { type: 'setDuration', index: -1, days, all: true };
+  }
   // "remove pulse", "delete the BP reading", "BP hatao": take that vital off the record (to say it again).
   m = t.match(REMOVE_VITAL_RE) || t.match(REMOVE_VITAL_AFTER_RE);
   if (m) { const v = VITAL_NAMES.find(([, re]) => re.test(m[1].trim())); if (v) return { type: 'removeFinding', label: v[0] }; }
@@ -1445,7 +1582,7 @@ export function parseCommand(rawText, record) {
     // dose or timing are the medicine's name. The review screen flags anything still missing.
     const named = m[1].match(/^([a-z][a-z0-9 +-]*?)(?=\s+\d|\s+(?:once|twice|thrice|daily|weekly|at night|at bedtime|in the morning|morning|night|sos|as needed|for|before|after|od|bd|tds|tid|qid|hs|\d+-\d+-\d+)\b|$)/);
     const name = named && named[1].trim();
-    if (name && name.length >= 2 && !/^(?:it|this|that|dose|medicine|tablet|days?)$/.test(name)) {
+    if (name && name.length >= 2 && !/^(?:it|this|that|dose|medicine|tablet|days?)$/.test(name) && !notAMedicineName(name.split(/\s+/))) {
       return { type: 'addMeds', meds: [applyUnitAssumptions({ medications: [parseMedication(null, name, m[1].slice(named[1].length))] }).medications[0]] };
     }
   }
@@ -1506,7 +1643,7 @@ export function parseCommand(rawText, record) {
     // A name the drug list does not know ("shelcal 500 once daily"): the leading words before the details.
     const lead = [];
     for (const w of t.split(/\s+/)) { if (lead.length >= 3 || !/^[a-z][a-z-]{1,}$/.test(w) || DETAIL_WORDS.has(w) || ADD_WORDS.has(w)) break; lead.push(w); }
-    if (lead.length && lead.join('').length >= 3 && said.length) {
+    if (lead.length && lead.join('').length >= 3 && said.length && !notAMedicineName(lead)) {
       const med = parseMedication(null, lead.join(' '), t.slice(lead.join(' ').length));
       return { type: 'addMeds', meds: [applyUnitAssumptions({ medications: [med] }).medications[0]] };
     }
