@@ -1295,6 +1295,9 @@ const ADD_WORDS = new Set(['add', 'give', 'prescribe', 'start', 'plus', 'more', 
 // Words that are never a medicine's name in a command ("all for 5 days", "start again", "start over").
 const NOT_A_MEDICINE = new Set(['all', 'everything', 'both', 'same', 'again', 'over', 'them', 'these', 'those', 'each', 'every', 'rest',
   'remaining', 'other', 'others', 'medicines', 'tablets', 'whole', 'entire', 'full', 'complete', 'course', 'now', 'yes', 'no', 'sab', 'sabhi', 'anni']);
+const NOT_A_MEDICINE_FILLER = new Set(['of', 'the', 'a', 'and', 'to']);
+// "again", "all of them", "both tablets": no medicine named. "calcium tablets", "iron tablets" are medicines.
+const notAMedicineName = (words) => words.some((w) => NOT_A_MEDICINE.has(w)) && words.every((w) => NOT_A_MEDICINE.has(w) || NOT_A_MEDICINE_FILLER.has(w));
 // "all for 5 days", "all medicines for 1 week", "everything for 5 days", "sab 5 din": the duration of every medicine.
 const ALL_MEDS_DURATION_RE = new RegExp(`^(?:(?:please|ok|okay|and|make|keep|give)\\s+)*(?:all|everything|both|sab|sabhi|anni)(?:\\s+(?:of\\s+)?(?:the\\s+|them\\s*)?(?:medicines?|tablets?|of them)?)?\\s+(?:for\\s+)?(\\d+(?:\\.\\d+)?)\\s*(${TIME_UNITS})\\b`);
 // An allergy said as a command, as a note the allergy check reads: "allergic to sulfa", "patient is allergic to
@@ -1303,18 +1306,22 @@ const ALL_MEDS_DURATION_RE = new RegExp(`^(?:(?:please|ok|okay|and|make|keep|giv
 const ALLERGY_LEAD = '(?:add\\s+)?(?:an?\\s+)?(?:(?:the\\s+)?patient\\s+(?:is|has)\\s+(?:an?\\s+)?|(?:she|he)\\s+(?:is|has)\\s+(?:an?\\s+)?|(?:known|history of|h\\/o)\\s+)?';
 const ALLERGY_BEFORE_RE = new RegExp(`^${ALLERGY_LEAD}(?:allergic\\s+to|allerg(?:y|ies)\\s*(?:to|of|:|-|is|are)?)\\s*(?:to\\s+|of\\s+)?([a-z].*)$`);
 const ALLERGY_AFTER_RE = new RegExp(`^${ALLERGY_LEAD}([a-z][a-z ,-]{2,40}?)\\s+(?:se\\s+)?allerg(?:y|ic|ies)(?:\\s+(?:hai|undi|he|unnadi))?$`);
+const NO_ALLERGY_RE = /^(?:(?:the\s+)?patient\s+has\s+|(?:she|he)\s+has\s+)?(?:(?:no|nil)\s+(?:history\s+of\s+|h\/o\s+)?(?:known\s+)?(?:drug\s+)?allerg\w*(?:\s+known)?|nkda|(?:known\s+)?(?:drug\s+)?allerg\w*\s*(?:[:-]\s*)?(?:none|nil|no|nothing|not known|nahi|nahin|ledu)(?:\s+(?:hai|he|undi))?)$/;
 export function allergyNote(text) {
   const t = String(text || '').toLowerCase().replace(/[.!?]+$/, '').trim();
-  if (/^(?:(?:the\s+)?patient\s+has\s+)?(?:no\s+known\s+(?:drug\s+)?allerg\w*|nkda)$/.test(t)) return 'No known drug allergies';
+  if (NO_ALLERGY_RE.test(t)) return 'No known drug allergies';
   const m = t.match(ALLERGY_BEFORE_RE) || t.match(ALLERGY_AFTER_RE);
   if (!m) return null;
   const what = m[1].trim();
-  // "cetirizine for allergy" is about a medicine for an allergy, not an allergen.
-  if (!what || /\bfor$|^(?:medicine|tablet|it|this)$/.test(what)) return null;
+  // "no drug allergies", "allergies none", "nil allergies": no allergen.
+  if (/^(?:no|nil|none|nothing|not known|nahi|nahin|ledu)\b/.test(what)) return 'No known drug allergies';
+  // "cetirizine for allergy", "allergy medicine cetirizine": a medicine for an allergy, not an allergen.
+  if (!what || /\bfor$|^(?:medicines?|tablets?|tabs?|syrups?|drops?|creams?|injections?|treatment|it|this)\b/.test(what)) return null;
   return `Allergic to ${what}`;
 }
 // How the complaints are going, said after "symptoms" / "complaints": a note, not a complaint.
-const COMPLAINT_STATUS_RE = /^(?:are\s+|have\s+|has\s+|is\s+)?(?:improv\w*|better|resolv\w*|subsid\w*|reduc\w*|settl\w*|gone|same|no change|unchanged|worse\w*|persist\w*|continu\w*|ok|okay|fine|normal|decreas\w*|increas\w*|controlled|under control)\b/;
+// Only when the status is all that was said: "persistent cough", "increased thirst", "reduced appetite" are complaints.
+const COMPLAINT_STATUS_RE = /^(?:(?:are|have|has|is|got|getting|became)\s+)*(?:(?:much|slightly|a little|a bit|somewhat|partially|completely|now)\s+)*(?:improv\w*|better|resolv\w*|subsid\w*|reduc\w*|settl\w*|gone|same|no change|unchanged|worse\w*|persist\w*|continu\w*|ok|okay|fine|normal|decreas\w*|increas\w*|controlled|under control)(?:\s+(?:now|a lot|a little|a bit|slightly|much|than before|as before|since (?:the\s+)?last visit|since yesterday|with (?:the\s+)?(?:medicines?|treatment)|after (?:the\s+)?(?:medicines?|treatment)|completely|partially|well|hai|ho gaya|ho gaye))*$/;
 const DETAIL_WORDS = new Set(`a an the it its this that and also then only ok okay so please take give make change set dose duration strength
   for till upto x at in on of with without before after food meal meals empty stomach morning evening night noon bedtime daily once twice thrice
   times time day days week weeks month months sos stat continue continued jari jaari od bd bid tds tid qid hs ac pc mg ml mcg tablet tablets tab
@@ -1544,7 +1551,7 @@ export function parseCommand(rawText, record) {
     // dose or timing are the medicine's name. The review screen flags anything still missing.
     const named = m[1].match(/^([a-z][a-z0-9 +-]*?)(?=\s+\d|\s+(?:once|twice|thrice|daily|weekly|at night|at bedtime|in the morning|morning|night|sos|as needed|for|before|after|od|bd|tds|tid|qid|hs|\d+-\d+-\d+)\b|$)/);
     const name = named && named[1].trim();
-    if (name && name.length >= 2 && !/^(?:it|this|that|dose|medicine|tablet|days?)$/.test(name) && !name.split(/\s+/).some((w) => NOT_A_MEDICINE.has(w))) {
+    if (name && name.length >= 2 && !/^(?:it|this|that|dose|medicine|tablet|days?)$/.test(name) && !notAMedicineName(name.split(/\s+/))) {
       return { type: 'addMeds', meds: [applyUnitAssumptions({ medications: [parseMedication(null, name, m[1].slice(named[1].length))] }).medications[0]] };
     }
   }
@@ -1605,7 +1612,7 @@ export function parseCommand(rawText, record) {
     // A name the drug list does not know ("shelcal 500 once daily"): the leading words before the details.
     const lead = [];
     for (const w of t.split(/\s+/)) { if (lead.length >= 3 || !/^[a-z][a-z-]{1,}$/.test(w) || DETAIL_WORDS.has(w) || ADD_WORDS.has(w)) break; lead.push(w); }
-    if (lead.length && lead.join('').length >= 3 && said.length && !lead.some((w) => NOT_A_MEDICINE.has(w))) {
+    if (lead.length && lead.join('').length >= 3 && said.length && !notAMedicineName(lead)) {
       const med = parseMedication(null, lead.join(' '), t.slice(lead.join(' ').length));
       return { type: 'addMeds', meds: [applyUnitAssumptions({ medications: [med] }).medications[0]] };
     }
