@@ -2554,10 +2554,11 @@ const FLOW_HELP = 'Wispr Flow on: click in the box, press your Flow shortcut (ho
 
 // Server speech (server-speech.js): record here, the clinic's server transcribes with the Wispr Flow API or
 // its own open-source model (EkaCare's Parrotlet, IndicConformer, Whisper…). Shown only when one is set up.
-const SERVER_SPEECH = { 'wispr-flow': 'the Wispr Flow API', 'open-model': "the clinic's own model" };
+const SERVER_SPEECH = { 'wispr-flow': 'the Wispr Flow API', sarvam: 'Sarvam', 'open-model': "the clinic's own model" };
 const DICTATED_WITH = {
   'wispr-flow': 'Wispr Flow + ClinVox',
   'wispr-flow-api': 'the Wispr Flow API + ClinVox',
+  sarvam: 'Sarvam speech + ClinVox',
   'open-model': "the clinic's own speech model + ClinVox",
 };
 
@@ -2577,7 +2578,7 @@ async function toggleServerRecording(btn) {
       const { text, ended } = stripEndPhrase(`${ta.value.trim()} ${out.text || ''}`.trim());
       ta.value = text;
       state.transcript = text;
-      state.serverDictated = state.config.serverSpeech === 'wispr-flow' ? 'wispr-flow-api' : 'open-model';
+      state.serverDictated = state.config.serverSpeech === 'wispr-flow' ? 'wispr-flow-api' : state.config.serverSpeech === 'sarvam' ? 'sarvam' : 'open-model';
       if (ended && text.trim()) runExtraction();
     } catch (err) {
       toast(err?.message || 'Server speech failed: use the mic or Wispr Flow.', 'warn');

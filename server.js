@@ -422,7 +422,7 @@ const handler = async (req, res) => {
         message: AI_ENABLED ? `AI extraction on (${LLM_MODEL})` : 'AI key not set: using the on-device parser',
         clinicStore: true,
         pinRequired: Boolean(CLINIC_PIN),
-        // Server speech: 'wispr-flow' (Flow API key set), 'open-model' (ASR_URL set) or null (off).
+        // Server speech: 'wispr-flow' (Flow API key set), 'sarvam' (Sarvam key set), 'open-model' (ASR_URL set) or null (off).
         serverSpeech: speechProvider(),
       });
     }
