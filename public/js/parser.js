@@ -170,6 +170,8 @@ export function normalizeText(input) {
   t = t.replace(/\btree\b(?=\s+(?:times?|days?|weeks?|months?|tablets?|tabs?|capsules?|doses?)\b)/gi, 'three');
   t = t.replace(/\bfife\b(?=\s+(?:times?|days?|weeks?|months?|tablets?|tabs?|capsules?|doses?|mg|ml)\b)/gi, 'five');
   t = t.replace(/\bfe+\s+male\b/gi, 'female'); // "fe male" is female, not male
+  // Server speech (Sarvam) can run a number word and its unit together: "For ThreeDays", "twoweeks".
+  t = t.replace(/\b(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fourteen|fifteen|twenty|thirty)(days?|weeks?|months?|times|hours?)\b/gi, '$1 $2');
   t = joinDigitWords(t);
   t = t.replace(SPELLED_PATTERN_RE, (m, a, b, c) => [a, b, c].map((w) => SPELLED_DOSE[w.toLowerCase()]).join('-'));
   t = t.replace(PHONE_WORDS_RE, (m, lead, digits) => lead + digits.toLowerCase().split(/[\s,-]+/).map((w) => DIGIT_WORDS[w] ?? w).join(''));
@@ -1788,7 +1790,7 @@ function explainCommand(rest) {
 
 const WAKE_INTENTS = [
   { intent: 'off', roles: ['doctor', 'nurse', null], re: /^(?:(?:stop|stap) (?:listening|lisaning|lijaning)|(?:turn|switch) off hands ?free(?: mode)?|(?:hands|hainds|hyands) ?(?:free|phri)(?: mode)? (?:off|oph|aph|band karo|band|aapandi|apandi))$/ },
-  { intent: 'next', roles: ['doctor'], re: /^(?:call (?:the )?)?(?:next|nekst|neks|nexs|naxt|agla|agala|agle|aglaa)(?: (?:patient|patients|pesent|pashent|mareez|mariz|marij|one|person|token))?(?: (?:ko )?(?:pilavandi|pilavu|piluvu|pilu|bulao|bulaiye|bulaao|bhejo|bhejiye|lao|laiye|randi|call karo))?$/ },
+  { intent: 'next', roles: ['doctor'], re: /^(?:call (?:the )?)?(?:next|nekst|neks|nexs|naxt|max(?= patients?\b)|agla|agala|agle|aglaa)(?: (?:patient|patients|pesent|pashent|mareez|mariz|marij|one|person|token))?(?: (?:ko )?(?:pilavandi|pilavu|piluvu|pilu|bulao|bulaiye|bulaao|bhejo|bhejiye|lao|laiye|randi|call karo))?$/ },
   { intent: 'walkin', roles: ['doctor'], re: new RegExp(`^(?:${NEW_WORD} (?:patient|consultation|consult|walk ?in)|(?:walk ?in|vok in|vak in)(?: patient| consultation)?|start (?:a )?new consultation)$`) },
   { intent: 'intake', roles: ['nurse'], re: new RegExp(`^${NEW_WORD} (?:patient(?: intake)?|intake|registration|entry)$`) },
   // "print and hand over", "print karo aur hand over karo", "print karke de do", "print chesi ivvandi / hand over cheyandi"
@@ -1810,6 +1812,8 @@ function wakeText(text) {
   return romanizeIndic(String(text || '')).toLowerCase()
     .replace(/['’‘`]/g, '')
     .replace(/[^a-z0-9\s]+/g, ' ')
+    // Server speech (Sarvam) can run words together: "Clinvox Maxpatient", "nextpatient".
+    .replace(/\b([a-z]{3,})(patients?)\b/g, '$1 $2')
     .replace(/\s+/g, ' ')
     .trim();
 }
