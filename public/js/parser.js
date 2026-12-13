@@ -235,9 +235,14 @@ const INSTR_RULES = [
   { re: /\b(?:inj|injection|injectable)\b/i, text: 'injection' },
   { re: /\b(?:iv|i\.v|intravenous(?:ly)?)\b/i, text: 'IV' },
   { re: /\b(?:i\.m|intramuscular(?:ly)?)\b|(?<=\b(?:inj|injection)\b.*)\bim\b/i, text: 'IM' },
-  { re: /\b(?:eye ?drops?|in (?:the |both |each )?eyes?)\b/i, text: 'eye drops' },
-  { re: /\b(?:ear ?drops?|in (?:the |both |each )?ears?)\b/i, text: 'ear drops' },
-  { re: /\b(?:nasal (?:drops?|spray)|nose drops?|in (?:the |both |each )?(?:nose|nostrils?))\b/i, text: 'in the nose' },
+  { re: /\beye ?drops?\b/i, text: 'eye drops' },
+  { re: /\bear ?drops?\b/i, text: 'ear drops' },
+  { re: /\b(?:nasal (?:drops?|spray)|nose drops?)\b/i, text: 'in the nose' },
+  // Only where drops or a spray go ("1 drop in each eye"), never a complaint's place ("Cetirizine … itching in
+  // the eyes", "Amoxicillin … infection in the ear" stay tablets): see LOCAL_FORM_RE.
+  { re: /\bin (?:the |both |each )?eyes?\b/i, text: 'eye drops', local: true },
+  { re: /\bin (?:the |both |each )?ears?\b/i, text: 'ear drops', local: true },
+  { re: /\bin (?:the |both |each )?(?:nose|nostrils?)\b/i, text: 'in the nose', local: true },
   { re: /\b(?:gel|ointment|oint|cream|lotion|apply (?:locally|on the (?:skin|affected (?:area|part)))|local application)\b/i, text: 'apply locally' },
   { re: /\b(?:inhaler|inhalation|rotacaps?)\b/i, text: 'inhaler' },
   { re: /\b(?:nebuli[sz]ation|nebuli[sz]e)\b/i, text: 'nebulisation' },
@@ -247,6 +252,17 @@ const INSTR_RULES = [
 const PER_KG_RE = /(\d+(?:\.\d+)?)\s*(?:mg|milligrams?)\s*(?:\/|per|a)\s*(?:kg|kgs|kilo|kilos|kilograms?)\b(?:\s*(?:\/|per|a)\s*day)?/i;
 // One time of day said and no frequency ("Pan 40 before breakfast", "Telma 40 morning"): once a day.
 const ONCE_A_DAY_TIME_RE = /\b(?:in the morning|every morning|morning|subah|udayam|podduna|in the evening|every evening|evening|before breakfast|after breakfast|before lunch|after lunch|before dinner|after dinner)\b/i;
+// The times of day a medicine is taken at. Two or more ("after breakfast and after dinner", "subah dopahar") are
+// never once a day: the doctor is asked how often, as before.
+const DOSE_TIMES = [
+  /\b(?:morning|subah|subha|udayam|podduna|poddunne|breakfast)\b/i,
+  /\b(?:afternoon|noon|dopahar|madhyahnam|lunch)\b/i,
+  /\b(?:evening|shaam|sham|sayantram|saayantram)\b/i,
+  /\b(?:night|raat|raatri|ratri|rathri|dinner|supper)\b/i,
+];
+// Drops or a spray, for "in the eye/ear/nose" to be where the medicine goes; a tablet, capsule or syrup never is.
+const LOCAL_FORM_RE = /\b(?:drops?|instil+|spray|sprays|ointment|oint)\b/i;
+const ORAL_FORM_RE = /\b(?:tab|tabs|tablets?|cap|caps|capsules?|syrup|syp|suspension|orally|by mouth)\b/i;
 
 // "Dolo 650 din mein 3 baar" (Hindi "3 times a day") and "Dolo 650 roju 3 sarlu / roju okasari" (Telugu
 // "daily"): the day word belongs to the frequency, so the number before it is the strength, never a duration.
@@ -490,7 +506,8 @@ export function parseMedication(entry, spoken, segment) {
     addInstruction(med, 'after food');
     return ' '.repeat(all.length);
   });
-  for (const rule of INSTR_RULES) if (rule.re.test(work)) addInstruction(med, rule.text);
+  const local = LOCAL_FORM_RE.test(segment) && !ORAL_FORM_RE.test(segment);
+  for (const rule of INSTR_RULES) if (rule.re.test(work) && (!rule.local || local)) addInstruction(med, rule.text);
   if (med.instructions.includes('after every episode')) med.instructions = med.frequency === 'after every episode' ? '' : 'after every episode';
   // "Pan D 1 daily", "Pan D 2 times a day": a bare 1-4 before "daily"/"times" is how many, not a strength,
   // unless it is one of the medicine's real strengths ("Glimepiride 1 daily" stays 1 mg).
@@ -506,7 +523,8 @@ export function parseMedication(entry, spoken, segment) {
   if (med.asNeeded && !med.frequency) med.frequency = 'as needed (SOS)';
   // A named medicine with one time of day and no frequency is once a day ("Pan 40 before breakfast"). Not for
   // details said on their own on the review screen ("in the morning" there only sets the instruction).
-  if (!med.frequency && !med.asNeeded && String(spoken || '').trim() && ONCE_A_DAY_TIME_RE.test(` ${segment} `)) med.frequency = 'once daily';
+  if (!med.frequency && !med.asNeeded && String(spoken || '').trim() && ONCE_A_DAY_TIME_RE.test(` ${segment} `)
+    && DOSE_TIMES.filter((re) => re.test(segment)).length === 1) med.frequency = 'once daily';
   if (unclear) {
     med.frequency = '';
     med.asNeeded = false;

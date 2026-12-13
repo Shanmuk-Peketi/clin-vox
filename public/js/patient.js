@@ -110,7 +110,7 @@ const PER_DOSE_TEXT_RE = /\b(?:quarter|half|one and a half|\d+(?:\.\d+)?)\s+(?:t
 
 export function medicineSentence(m, lang) {
   const name = patientDrugName(m);
-  const dose = m.strength ? ` ${m.strength}${m.unit ? ` ${m.unit}` : ''}` : '';
+  const dose = m.strength ? ` ${m.strength}${m.unit ? ` ${m.unit === 'drops' && Number(m.strength) === 1 ? 'drop' : m.unit}` : ''}` : '';
   const why = purpose(m.drug, lang);
   const parts = [];
   const f = T.freq[m.frequency]?.[lang];

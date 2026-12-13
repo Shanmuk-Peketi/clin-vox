@@ -155,7 +155,7 @@ const W = {
     slots: ['ఉదయం', 'మధ్యాహ్నం', 'సాయంత్రం', 'రాత్రి'],
     and: 'మరియు',
     amount: ({ n, kind, site }) => {
-      if (kind === 'drop') return `${{ eye: 'కంటిలో ', ear: 'చెవిలో ', nose: 'ముక్కులో ' }[site] || ''}${n} చుక్కలు`;
+      if (kind === 'drop') return `${{ eye: 'కంటిలో ', ear: 'చెవిలో ', nose: 'ముక్కులో ' }[site] || ''}${n} ${n === 1 ? 'చుక్క' : 'చుక్కలు'}`;
       if (kind === 'apply') return 'చర్మంపై రాయండి';
       if (kind === 'injection') return 'ఇంజెక్షన్';
       if (kind === 'ml') return `${n} ml`;
