@@ -222,3 +222,44 @@ test('mobile number read digit by digit with no "phone" before it; Hindi "मै
   assert.equal(pt('रवि 35 साल मेन, बुखार दो दिन से').sex, 'Male');
   for (const t of ['रवि 35 साल मैं ठीक हूं', 'मैं रवि हूं 35 साल', 'रवि 35 साल में पहली बार']) assert.equal(pt(t).sex, '', t);
 });
+
+// ---------- "clear": take back what was heard wrong ----------
+test('clear: the latest medicine, a named one, and fields to say again', () => {
+  const r = parseTranscript('Ravi, 50, phone 9848012345, fever 3 days; Dolo 650 TDS for 3 days, Pan D 40 mg OD for 5 days. Advice rest. Follow up in 5 days.');
+  for (const c of ['clear', 'clear it', 'clear medicine', 'clear the last medicine', 'clear last one', 'clear karo', 'last wali clear karo', 'క్లియర్ చేయండి']) {
+    assert.deepEqual(parseCommand(c, r), { type: 'removeMed', index: 1, cleared: true }, c);
+  }
+  assert.deepEqual(parseCommand('clear Dolo', r), { type: 'removeMed', index: 0, cleared: true });
+  assert.deepEqual(parseCommand('Dolo clear karo', r), { type: 'removeMed', index: 0, cleared: true });
+  const fields = {
+    'clear phone': 'phone', 'clear mobile number': 'phone', 'remove phone': 'phone', 'delete the mobile number': 'phone',
+    'phone number clear karo': 'phone', 'mobile number teeseyandi': 'phone', 'फ़ोन नंबर क्लियर करो': 'phone', 'ఫోన్ నంబర్ క్లియర్ చేయండి': 'phone',
+    'clear name': 'name', 'clear age': 'age', 'clear sex': 'sex', 'clear advice': 'advice', 'clear follow up': 'followUp',
+    'clear complaints': 'complaints', 'clear diagnosis': 'diagnosis', 'clear notes': 'notes', 'clear allergies': 'allergies',
+    'clear vitals': 'findings', 'clear all medicines': 'medications',
+  };
+  for (const [c, field] of Object.entries(fields)) assert.deepEqual(parseCommand(c, r), { type: 'clearField', field }, c);
+  assert.deepEqual(parseCommand('clear BP', r), { type: 'removeFinding', label: 'BP' });
+});
+
+test('clear: never a medicine, an allergy or advice by accident; "clear all" asks', () => {
+  const r = parseTranscript('Ravi, 50; Dolo 650 TDS for 3 days.');
+  assert.equal(parseCommand('clear all', r).type, 'unknown');
+  assert.ok(parseCommand('clear all', r).ask);
+  assert.deepEqual(parseCommand('advice clear liquid diet', r), { type: 'advice', text: 'clear liquid diet' });
+  for (const c of ['chest clear', 'lungs are clear', 'clear liquid diet']) {
+    assert.ok(!['removeMed', 'clearField', 'addMeds'].includes(parseCommand(c, r).type), c);
+  }
+  // Nothing to take back on an intake: ask what to clear.
+  const intake = parseTranscript('Ravi, 50, fever 3 days', { intake: true });
+  assert.ok(parseCommand('clear', intake).ask);
+});
+
+test('"add phone number …", "add age 45": a patient detail, never a medicine called "Phone"', () => {
+  const r = parseTranscript('Ravi, 50, male, phone 9848012345, fever 3 days. Dolo 650 TDS for 3 days.');
+  for (const c of ['add phone number 9988776655', 'add mobile number 9988776655', 'add phone 9988776655', 'add age 45', 'add weight 60 kg', 'add BP 130 by 85', 'update pulse 90']) {
+    assert.equal(parseCommand(c, r).type, 'unknown', c); // read like dictation, which fills the field
+  }
+  assert.deepEqual(parseCommand('add name Ravi Kumar', r), { type: 'setName', name: 'Ravi Kumar' });
+  assert.equal(parseCommand('add Cetirizine 10 mg at night for 5 days', r).type, 'addMeds');
+});

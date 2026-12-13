@@ -1395,8 +1395,8 @@ function renderReview() {
       ${h.suggestions.length > 1 ? '<button type="button" class="chip chip-btn chip-strong" data-suggest="all">➕ Same as last time</button>' : ''}
     </div>` : '';
   const commands = intake
-    ? ['Vitals: “BP 120 by 80”, “temperature 101”, “weight 60 kg”', 'Complaints: “cough for 3 days”', '“Note: allergic to penicillin”', '“Send” (to the doctor) · “Read back” · “Discard”', 'Say several things at once, then “send”']
-    : ['Say the whole prescription, then “save”', '“Save” · “Send to nurse”', '“Same as last time”', '“Diagnosis viral fever” · “BP 120 by 80”', '“Amoxicillin for 5 days”', '“Change Paracetamol to 500 mg”', '“Add Cetirizine 10 mg at night for 5 days”', '“Remove Cetirizine”', '“Yes” (keep a flagged medicine)', '“Use suggested dose” (child dose)', '“Note: recheck BP next visit”', '“Review in 1 week”', '“Read back” · “Discard”'];
+    ? ['Vitals: “BP 120 by 80”, “temperature 101”, “weight 60 kg”', 'Complaints: “cough for 3 days”', '“Note: allergic to penicillin”', '“Clear phone” · “Clear age” · “Clear BP” (then say it again)', '“Send” (to the doctor) · “Read back” · “Discard”', 'Say several things at once, then “send”']
+    : ['Say the whole prescription, then “save”', '“Save” · “Send to nurse”', '“Same as last time”', '“Diagnosis viral fever” · “BP 120 by 80”', '“Amoxicillin for 5 days”', '“Change Paracetamol to 500 mg”', '“Add Cetirizine 10 mg at night for 5 days”', '“Remove Cetirizine”', '“Clear” (the last medicine) · “Clear advice”', '“Yes” (keep a flagged medicine)', '“Use suggested dose” (child dose)', '“Note: recheck BP next visit”', '“Review in 1 week”', '“Read back” · “Discard”'];
   $('#view-review').innerHTML = `
     <div class="review-head">
       <div>${head}</div>
@@ -1683,6 +1683,42 @@ function fieldToPath(field) {
 function clearUnclear(path) {
   const d = state.draft;
   if (d?.missingOrUnclear?.length) d.missingOrUnclear = d.missingOrUnclear.filter((p) => p !== path);
+}
+
+// "clear phone", "clear advice", "clear all medicines": empty that field so it can be said again.
+function clearField(field) {
+  const d = state.draft;
+  const isAllergy = (line) => /allerg/i.test(line);
+  switch (field) {
+    case 'name': d.patient.name = ''; clearUnclear('patient.name'); return 'Name cleared. Say the name again';
+    case 'age': d.patient.age = null; clearUnclear('patient.age'); return 'Age cleared. Say the age again';
+    case 'sex': d.patient.sex = ''; clearUnclear('patient.sex'); return 'Sex cleared. Say male or female';
+    case 'phone': d.patient.phone = ''; clearUnclear('patient.phone'); return 'Mobile number cleared. Say the number again';
+    case 'complaints': d.complaints = []; return 'Complaints cleared';
+    case 'diagnosis': d.diagnosis = ''; clearUnclear('diagnosis'); return 'Diagnosis cleared';
+    case 'advice': d.advice = []; return 'Advice cleared';
+    case 'followUp': d.followUpDays = null; clearUnclear('followUpDays'); return 'Follow-up cleared';
+    case 'findings': d.findings = []; return 'Vitals cleared';
+    case 'notes': {
+      // Allergies live in the notes and the allergy check reads them: clearing the notes keeps them.
+      const kept = String(d.notes || '').split('\n').filter(isAllergy);
+      d.notes = kept.join('\n');
+      return kept.length ? 'Notes cleared. Allergies kept' : 'Notes cleared';
+    }
+    case 'allergies': {
+      d.notes = String(d.notes || '').split('\n').filter((l) => !isAllergy(l)).join('\n');
+      const left = recordAllergies(d);
+      return left.length ? `Allergy notes cleared, but the dictation still says allergic to ${left.join(', ')}` : 'Allergies cleared';
+    }
+    case 'medications': {
+      if (d.kind === 'intake' || !d.medications.length) return 'No medicines to clear';
+      const n = d.medications.length;
+      for (let i = n - 1; i >= 0; i--) removeItem('medications', i);
+      d.focusMed = null;
+      return n === 1 ? 'Cleared 1 medicine' : `Cleared all ${n} medicines`;
+    }
+    default: return 'Nothing cleared';
+  }
 }
 
 function removeItem(collection, index) {
@@ -2126,7 +2162,8 @@ function handleCommand(text, { quiet = false, cmd: given } = {}) {
       reply = d.findings.length < before ? `Removed ${cmd.label}` : `No ${cmd.label} reading to remove`;
       break;
     }
-    case 'removeMed': { const m = removeItem('medications', cmd.index); d.focusMed = null; reply = `Removed ${m.drug}`; break; }
+    case 'removeMed': { const m = removeItem('medications', cmd.index); d.focusMed = null; reply = `${cmd.cleared ? 'Cleared' : 'Removed'} ${m.drug}`; break; }
+    case 'clearField': reply = clearField(cmd.field); break;
     default: {
       // Not a fixed command: read it like dictation ("BP 120 by 80", "temperature 101",
       // "diagnosis viral fever", "advice drink water", "cough for 3 days") and merge what it finds.

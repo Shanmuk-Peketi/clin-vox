@@ -1474,14 +1474,20 @@ function removalCommand(words, verb, record) {
   return null;
 }
 
+// "add phone number 98…", "add age 45", "update weight 60 kg": a patient detail or vital, never a medicine called "Phone".
+const ADD_DETAIL_RE = /^((?:(?:please|ok|okay|and|also)\s+)*)(?:add|put|write|enter|update|set|change)\s+(?:the\s+)?(?:patient'?s?\s+)?(?=(?:phone|mobile|contact|cell|whatsapp|age|name|naam|weight|bp|blood pressure|pulse|temperature|temp|sugar|blood sugar|spo2|oxygen|vitals?|height|sex|gender)\b)/;
+
 export function parseCommand(rawText, record) {
-  const t = normalizeText(rawText).toLowerCase();
+  const t = normalizeText(rawText).toLowerCase().replace(ADD_DETAIL_RE, '$1');
   if (!t) return { type: 'unknown' };
   const bare = t.replace(/[.,!?;:"()]+/g, ' ').replace(/\s+/g, ' ').trim();
   const meds = record.medications || [];
   // "name is Ravi Kumar", "patient name Ravi Kumar": correct the name.
   const nm = t.match(/^(?:the\s+)?(?:patient(?:'s)?\s+)?(?:name|naam|peru)\s+(?:is\s+|hai\s+)?([a-z][a-z .'-]{1,40}?)(?:\s+(?:hai|garu|ji))?$/);
   if (nm) return { type: 'setName', name: nm[1].replace(/\b[a-z]/g, (c) => c.toUpperCase()).trim() };
+  // "clear" (the latest medicine), "clear phone", "clear advice", "phone number clear karo": undo what was heard wrong.
+  const cleared = clearCommand(bare, record);
+  if (cleared) return cleared;
   // "advice come fasting for the blood test", "सलाह …", "సలహా …": always advice, whatever it says.
   const adv = t.match(/^(?:(?:give|add)\s+)?(?:advice|advise[sd]?|salaha|salah|suggestion)\s*(?:is|that|:|-)?\s+(.+)$/);
   if (adv) return { type: 'advice', text: adv[1].trim() };
@@ -1691,6 +1697,56 @@ const VITAL_NAMES = [['BP', /^(?:bp|blood pressure)$/], ['Pulse', /^(?:pulse(?: 
 const REMOVE_VITAL_RE = new RegExp(`^(?:(?:hey|hi|ok|okay)\\s+)?(?:${WAKE_WORD}(?![a-z])[\\s,.:!-]*)?(?:(?:please|ok|okay)\\s+)?(?:remove|delete|clear|erase|cancel|drop)\\s+(?:the\\s+)?([a-z0-9 ]+?)(?:\\s+(?:reading|value|entry))?(?:\\s+please)?$`);
 const COMPLAINT_COMMAND_RE = new RegExp(`^(?:(?:hey|hi|ok|okay)\\s+)?(?:${WAKE_WORD}(?![a-z])[\\s,.:!-]*)?(?:(?:please|ok|okay|and|also)\\s+)*(?:(?:add|new|another|one more|write|put)\\s+(?:(?:a|an|one more|another|new)\\s+)?(?:(?:to|in)\\s+(?:the\\s+)?)?)?(?:chief\\s+)?(?:complaints?|symptoms?|c\\/o|c o|complains? of|complaining of|presenting complaint|takleef|taklif|samasya|ibbandi)\\s*(?:is|are|of|:|-|hai)?\\s+(.+)$`);
 const REMOVE_VITAL_AFTER_RE = /^([a-z0-9 ]+?)\s+(?:hatao|hata do|hatado|hata dijiye|nikalo|teeseyi|teeseyandi|teesey|teesei|tisey|tiseyandi)$/;
+
+// ---------- "clear": take back what was heard wrong ----------
+// "clear", "clear it", "clear last one", "clear karo": the latest medicine added. "clear phone", "clear advice",
+// "mobile number clear cheyyandi": that field, to say it again. "clear Dolo": that medicine.
+const CLEAR_VERB = '(?:clear|kliyar|kliar|klear|clean|erase|wipe|delete|remove|mita do|mitao|mita|khali karo|hatao|hata do|hatado|teeseyi|teeseyandi|teeseyyandi|teesey|tisey|tiseyandi)';
+const CLEAR_FIELDS = [
+  ['name', /^(?:patient(?:'s)?\s+)?(?:name|naam|peru)$/],
+  ['age', /^(?:patient(?:'s)?\s+)?(?:age|umar|umr|umra|vayasu|vayassu)$/],
+  ['sex', /^(?:sex|gender|male female|ling)$/],
+  ['phone', /^(?:(?:the\s+)?(?:patient(?:'s)?\s+)?(?:phone|mobile|cell|contact|whatsapp)(?:\s+(?:number|no|nambar|numbar))?|number|nambar|numbar|phone no)$/],
+  ['complaints', /^(?:(?:all|the)\s+)?(?:complaints?|symptoms?|takleef|taklif|samasya|ibbandi)$/],
+  ['diagnosis', /^(?:the\s+)?(?:diagnosis|diagnoses|dx|nidan|rogam)$/],
+  ['advice', /^(?:(?:all|the)\s+)?(?:advice|advices|salah|salaha|suggestions?)$/],
+  ['followUp', /^(?:the\s+)?(?:follow ?up|review|review date|next visit|followup)$/],
+  ['notes', /^(?:(?:all|the)\s+)?(?:notes?|nurse notes?|doctor notes?|remarks?)$/],
+  ['findings', /^(?:(?:all|the)\s+)?(?:vitals?|findings?|readings?|all vitals)$/],
+  ['allergies', /^(?:(?:all|the)\s+)?(?:allergy|allergies|allergy notes?)$/],
+  ['medications', /^(?:all|all the|every)\s+(?:medicines?|medications?|drugs?|tablets?|dawai|davai|dawaiyan|davaiyan|mandulu)$/],
+];
+const CLEAR_LAST_WORDS = '(?:it|that|this|last|the last|latest|the latest|last one|the last one|last 1|last added|last medicine|the last medicine|latest medicine|the latest medicine|medicine|the medicine|that medicine|last tablet|tablet|last drug|drug|one|last entry|previous|previous one|the previous one|aakhri|akhri|aakhri wali|last wali|last wala|chivari|chivaridi)';
+const CLEAR_BARE_RE = new RegExp(`^(?:${CMD_FILLER}\\s+)*(?:(?:clear|kliyar|kliar|klear|clean|erase|wipe)(?:\\s+${CLEAR_LAST_WORDS})?|${CLEAR_LAST_WORDS}\\s+(?:clear|kliyar|kliar|klear))(?:\\s+${CMD_SUFFIX})?(?:\\s+${CMD_FILLER})*$`);
+const CLEAR_PRE_RE = new RegExp(`^(?:${CMD_FILLER}\\s+)*${CLEAR_VERB}\\s+(?:the\\s+)?(.+?)(?:\\s+(?:please|${CMD_SUFFIX}))?$`);
+const CLEAR_POST_RE = new RegExp(`^(?:${CMD_FILLER}\\s+)*(.+?)\\s+(?:(?:ko|ni|nu)\\s+)?${CLEAR_VERB}(?:\\s+${CMD_SUFFIX})?(?:\\s+please)?$`);
+
+function clearCommand(bare, record) {
+  const meds = record?.medications || [];
+  if (CLEAR_BARE_RE.test(bare)) {
+    if (meds.length) return { type: 'removeMed', index: meds.length - 1, cleared: true };
+    return { type: 'unknown', ask: 'What should I clear? Say, for example, clear phone, clear age or clear advice.' };
+  }
+  const m = bare.match(CLEAR_PRE_RE) || bare.match(CLEAR_POST_RE);
+  if (!m) return null;
+  const what = m[1].trim();
+  // "remove phone and add …": two changes in one breath are asked about below, one at a time.
+  if (/\b(?:and|aur|mariyu|then|phir)\b|,/.test(what)) return null;
+  // Only "clear" (not "remove", "hatao") takes back a medicine here; the removal commands below handle the rest.
+  const saysClear = /\b(?:clear|kliyar|kliar|klear|clean|erase|wipe)\b/.test(bare);
+  // "clear everything", "clear all": too much to take back on one word.
+  if (saysClear && /^(?:all|everything|the whole thing|full|sab|sab kuch|anni|antha)$/.test(what)) {
+    return { type: 'unknown', ask: 'Say Discard to start again, or clear one thing, for example clear phone or clear the last medicine.' };
+  }
+  const field = CLEAR_FIELDS.find(([, re]) => re.test(what));
+  if (field) return { type: 'clearField', field: field[0] };
+  // "clear Dolo": that medicine. (A vital, "clear BP", is handled by the vital removal below.)
+  if (saysClear && !/\b(?:mat|nahi|nahin|not|never|don'?t)\b/.test(what)) {
+    const i = matchMedicationIndex(what, record);
+    if (i >= 0) return { type: 'removeMed', index: i, cleared: true };
+  }
+  return null; // anything else ("clear Dolo") or a vital ("clear BP") is handled by the removal commands below
+}
 
 /**
  * The words of a spoken note after its label, in the script they were said in:
