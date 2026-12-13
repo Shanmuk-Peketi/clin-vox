@@ -6,7 +6,7 @@ import {
   emptyRecord, patientHistory, normalizePhone, pruneAcknowledgements, shiftAcknowledgements,
   formatAge, brandOf, useOf, recordAllergies,
 } from './clinical.js';
-import { noteWords, complaintsFrom } from './parser.js';
+import { noteWords, complaintsFrom, adviceWords } from './parser.js';
 import {
   Listener, speak as speakNow, stopSpeaking, isSpeaking, recognitionsLive, recognitionSupported, synthesisSupported,
   speechErrorMessage, onDeviceStatus, installOnDevice, voiceStatus, speakSequence, chime, setServerRecognition, serverListening,
@@ -1351,7 +1351,11 @@ function fieldDictation(target, btn) {
 function applyFieldSpeech(target, raw) {
   const d = state.draft;
   const own = raw.trim();
-  if (target === 'advice') { d.advice.push(own.charAt(0).toUpperCase() + own.slice(1)); return `Advice: ${own}`; }
+  if (target === 'advice') {
+    const words = adviceWords(own) || own;
+    d.advice.push(words.charAt(0).toUpperCase() + words.slice(1));
+    return `Advice: ${words}`;
+  }
   if (target === 'notes') { d.notes = d.notes ? `${d.notes}\n${own}` : own; return `Note: ${own}`; }
   if (target === 'diagnosis') {
     const dx = parseTranscript(`diagnosis ${normalizeText(own)}`, { expectName: false }).diagnosis || own;
@@ -1412,7 +1416,7 @@ function renderReview() {
     </div>` : '';
   const commands = intake
     ? ['Vitals: “BP 120 by 80”, “temperature 101”, “weight 60 kg”', 'Complaints: “cough for 3 days”', '“Note: allergic to penicillin”', '“Clear phone” · “Clear age” · “Clear BP” (then say it again)', '“Send” (to the doctor) · “Read back” · “Discard”', 'Say several things at once, then “send”']
-    : ['Say the whole prescription, then “save”', '“Save” · “Send to nurse”', '“Same as last time”', '“Diagnosis viral fever” · “BP 120 by 80”', '“Amoxicillin for 5 days”', '“Change Paracetamol to 500 mg”', '“Add Cetirizine 10 mg at night for 5 days”', '“Remove Cetirizine”', '“Clear” (the last medicine) · “Clear advice”', '“Yes” (keep a flagged medicine)', '“Use suggested dose” (child dose)', '“Note: recheck BP next visit”', '“Review in 1 week”', '“Read back” · “Discard”'];
+    : ['Say the whole prescription, then “save”', '“Save” · “Send to nurse”', '“Same as last time”', '“Diagnosis viral fever” · “BP 120 by 80”', '“Amoxicillin for 5 days”', '“Change Paracetamol to 500 mg”', '“Add Cetirizine 10 mg at night for 5 days”', '“Remove Cetirizine”', '“Clear” (the last medicine) · “Clear advice”', '“Yes” (keep a flagged medicine)', '“Use suggested dose” (child dose)', '“Note: recheck BP next visit”', '“Advice: drink plenty of water” (or say “Advice”, then the words)', '“Review in 1 week”', '“Read back” · “Discard”'];
   $('#view-review').innerHTML = `
     <div class="review-head">
       <div>${head}</div>
@@ -2010,7 +2014,11 @@ function handleCommand(text, { quiet = false, cmd: given } = {}) {
     case 'confirm': confirmDraft(true, { print: Boolean(cmd.print) }); return '';
     case 'advice': {
       // Keep the doctor's own words, in their language, for the patient.
-      const own = text.replace(/^\s*(?:(?:give|add)\s+)?(?:advice|advise[sd]?|salaha|salah|suggestion|सलाह|సలహా)\s*(?:is|that|:|-)?\s*/i, '').trim() || cmd.text;
+      const own = adviceWords(text) || cmd.text;
+      if (!own) { // "Advice" alone, then a pause: the Advice microphone takes the words that follow
+        fieldDictation('advice', $('[data-mic="advice"]'));
+        return quiet ? null : '';
+      }
       d.advice.push(own.charAt(0).toUpperCase() + own.slice(1));
       reply = `Advice: ${own}`;
       break;
