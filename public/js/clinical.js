@@ -500,8 +500,9 @@ const allergyTexts = (record) => [
 export function recordAllergies(record) {
   const seen = new Map();
   for (const a of findAllergies(allergyTexts(record || {}))) {
-    const k = a.text.toLowerCase();
-    if (!seen.has(k)) seen.set(k, a.text);
+    const shown = a.shown ?? a.text;
+    const k = shown.toLowerCase();
+    if (shown && !seen.has(k)) seen.set(k, shown);
   }
   return [...seen.values()];
 }

@@ -197,6 +197,20 @@ const FILLER = new Set(['se', 'ki', 'ka', 'ke', 'ko', 'tho', 'ku', 'is', 'has', 
 
 const isClassWord = (w) => ALLERGY_CLASSES.some((c) => c.said.test(w));
 
+// Words about the patient, not the allergen: "Sita 40 female allergic to sulfa", "45 years old, penicillin allergy".
+const NOT_ALLERGEN = new Set(['male', 'female', 'm', 'f', 'man', 'woman', 'boy', 'girl', 'baby', 'child', 'mahila', 'purush', 'ladka', 'ladki',
+  'he', 'she', 'they', 'years', 'year', 'yrs', 'yr', 'old', 'months', 'month', 'weeks', 'week', 'days', 'day', 'din', 'saal', 'varsham', 'case', 'k/c', 'c/o']);
+
+// The allergen as the review screen and the printout show it: the words after "allergic to" when there are any (the
+// words before belong to the sentence: "fever 3 days patient is allergic to penicillin"), otherwise the words before
+// "allergy" after the last word about the patient. The allergy check still reads every word (tokens).
+function shownAllergen(phrase, lead) {
+  let words = phrase.slice(lead);
+  if (!words.length) words = phrase.slice(phrase.reduce((at, w, i) => (NOT_ALLERGEN.has(w) ? i : at), -1) + 1);
+  // Two allergen classes are two allergies: "sulfa, penicillin", not "sulfa penicillin".
+  return words.join(words.length > 1 && words.every(isClassWord) ? ', ' : ' ');
+}
+
 function tokenize(text) {
   return String(text || '').toLowerCase().match(/[\p{L}\p{M}\p{N}][\p{L}\p{M}\p{N}'/+-]*|[.;,!?\n:।-]/gu) || [];
 }
@@ -224,6 +238,7 @@ export function findAllergies(texts) {
       if (NEGATION.has(t[n]) || NEGATION_AFTER.has(t[connected ? j : k + 1])) return;
       const stop = before.reduce((at, w, i) => (BACK_STOP.has(w) ? i : at), -1);
       const phrase = before.slice(stop + 1).filter((w) => !FILLER.has(w));
+      const lead = phrase.length;
       // After the word only when it is connected ("allergic TO penicillin", "Allergies: sulfa"),
       // so "allergic rhinitis" or "allergy ke liye cetirizine" name no allergen.
       if (connected) {
@@ -240,7 +255,7 @@ export function findAllergies(texts) {
           if (!FILLER.has(w)) { phrase.push(w); words++; }
         }
       }
-      if (phrase.length) out.push({ tokens: phrase, text: phrase.join(' ') });
+      if (phrase.length) out.push({ tokens: phrase, text: phrase.join(' '), shown: shownAllergen(phrase, lead) });
     });
   }
   return out;
