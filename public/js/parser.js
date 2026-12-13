@@ -902,6 +902,17 @@ const IGNORABLE = /^(?:prescribe[ds]?|start(?:ed)?|give|given|rx|medicines?|medi
 
 // A newborn's age in days or weeks: "10 days old", "2 weeks old", "10 din ka". Stored in years (10 days = 0.027).
 const AGE_DAYS_RE = /\b(\d{1,2})\s*(days?|din|dino|weeks?|hafte|hafta)\s*(?:old|ka|ki|ke|baby|bachcha)\b/i;
+// "10 days old" is a newborn's age only in the patient's own details: with "baby" / "newborn" / a "Baby of …"
+// name, or said on its own right after the name. Next to a complaint it is how long the complaint has lasted
+// ("cough 1 week old", "bukhar 3 din ka hai", "3 days old cough"), never the age.
+const NEWBORN_RE = /\b(?:baby|b\/o|newborn|new born|neonate|infant|bachcha|bacha|shishu|pasibidda)\b/i;
+function isNewbornAge(c, dm, raw, name, nameHere, idx) {
+  const before = c.slice(0, dm.index);
+  if (detectSymptoms(before).length) return false;
+  if (NEWBORN_RE.test(raw) || /^(?:baby of|newborn)\b/i.test(name || '')) return true;
+  if (!/\bold\b/i.test(dm[0]) || detectSymptoms(c.slice(dm.index + dm[0].length)).length) return false;
+  return !before.replace(SEX_WORDS, ' ').replace(/[\s,]+/g, '') && (nameHere || idx <= 2);
+}
 
 function parseHeader(header, expectName = true) {
   // "K. Srinivas": the full stop after an initial does not end the clause (it would leave "K" as the name).
@@ -915,6 +926,7 @@ function parseHeader(header, expectName = true) {
   const clauses = header.split(CLAUSE_SPLIT).map((s) => s.trim()).filter(Boolean);
   clauses.forEach((raw, idx) => {
     let c = raw;
+    let nameHere = false;
     if (expectName && !patient.name) {
       const hasPrefix = NAME_PREFIX.test(c);
       if (hasPrefix || idx === 0) {
@@ -923,12 +935,13 @@ function parseHeader(header, expectName = true) {
           patient.name = r.name;
           if (r.age != null && patient.age == null) patient.age = r.age;
           c = r.rest;
+          nameHere = true;
         }
       }
     }
     if (patient.age == null) {
       const dm = c.match(AGE_DAYS_RE);
-      if (dm) {
+      if (dm && isNewbornAge(c, dm, raw, patient.name, nameHere, idx)) {
         patient.age = Math.round((Number(dm[1]) * (/^(?:weeks?|hafte|hafta)$/i.test(dm[2]) ? 7 : 1) / 365) * 1000) / 1000;
         c = c.replace(dm[0], ' ');
       }
