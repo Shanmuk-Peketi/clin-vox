@@ -2580,9 +2580,10 @@ const FLOW_HELP = 'Wispr Flow on: click in the box, press your Flow shortcut (ho
 // its own open-source model (EkaCare's Parrotlet, IndicConformer, Whisper…). Shown only when one is set up.
 const SERVER_SPEECH = { 'wispr-flow': 'the Wispr Flow API', sarvam: 'Sarvam', 'open-model': "the clinic's own model" };
 // Listening everywhere through server speech: on by default with Sarvam (made for Indian languages), a choice
-// in Settings for the other engines. "listenWith": 'server' | 'browser' (unset = the default).
+// in Settings for the other engines. "listenWith": 'server' | 'browser' (unset = the default). A clinic that
+// turned cloud speech off keeps audio off cloud services: Sarvam only if they tick it themselves.
 const listenWithServer = () => Boolean(SERVER_SPEECH[state.config.serverSpeech])
-  && (state.settings.listenWith || (state.config.serverSpeech === 'sarvam' ? 'server' : 'browser')) === 'server';
+  && (state.settings.listenWith || (state.config.serverSpeech === 'sarvam' && state.settings.allowCloudSpeech !== false ? 'server' : 'browser')) === 'server';
 function applyListenEngine() {
   setServerRecognition(listenWithServer() ? serverRecognition((audio, lang) => transcribeAudio(audio, lang)) : null);
 }
@@ -3006,7 +3007,7 @@ function openSettings() {
         <label class="f">Address for the prescription QR code<input name="publicUrl" value="${esc(s.publicUrl || '')}" placeholder="${esc(location.origin)}"></label>
         <p class="muted small">Phones open the talking prescription at this address. Use the clinic's network or internet address (not localhost), e.g. http://192.168.1.20:3000.</p>
       </fieldset>
-      <p class="muted small">Speech now: ${{ server: `${esc(SERVER_SPEECH[c.serverSpeech] || 'server speech')} through this ClinVox server`, local: 'on-device, audio never leaves this computer', cloud: 'browser cloud service', off: 'off (type or Wispr Flow)' }[speechMode()]}. Turn the option off to guarantee audio is never sent to a cloud service.</p>
+      <p class="muted small">Speech now: ${{ server: `${esc(SERVER_SPEECH[c.serverSpeech] || 'server speech')} through this ClinVox server`, local: 'on-device, audio never leaves this computer', cloud: 'browser cloud service', off: 'off (type or Wispr Flow)' }[speechMode()]}. Turn ${SERVER_SPEECH[c.serverSpeech] ? 'both options' : 'the option'} off to guarantee audio is never sent to a cloud service.</p>
       <p class="muted small">🖨 Printing uses this computer's printer (A5 prescription). To print with no dialog after “save and print”, start Chrome with <code>--kiosk-printing</code>: it then prints straight to the default printer.</p>
       <div class="ai-box ${c.llmEnabled ? 'on' : ''}">
         <strong>AI extraction: ${c.llmEnabled ? `on (${esc(c.model)} via ${esc(c.provider)})` : 'key not set'}</strong>
