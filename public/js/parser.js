@@ -172,6 +172,7 @@ export function normalizeText(input) {
   t = t.replace(/\bfe+\s+male\b/gi, 'female'); // "fe male" is female, not male
   // Server speech (Sarvam) can run a number word and its unit together: "For ThreeDays", "twoweeks".
   t = t.replace(/\b(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fourteen|fifteen|twenty|thirty)(days?|weeks?|months?|times|hours?)\b/gi, '$1 $2');
+  t = t.replace(/(\d)\s*(by|over)\s*(?=\d)/gi, '$1 $2 '); // "BP 130By 80", "120over80"
   t = joinDigitWords(t);
   t = t.replace(SPELLED_PATTERN_RE, (m, a, b, c) => [a, b, c].map((w) => SPELLED_DOSE[w.toLowerCase()]).join('-'));
   t = t.replace(PHONE_WORDS_RE, (m, lead, digits) => lead + digits.toLowerCase().split(/[\s,-]+/).map((w) => DIGIT_WORDS[w] ?? w).join(''));

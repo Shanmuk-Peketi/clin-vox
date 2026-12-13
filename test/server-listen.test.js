@@ -155,4 +155,5 @@ test('Sarvam transcripts of the hands-free phrases do what was said', () => {
   const glued = parseTranscript('Paracetamol 650MG Three Times A Day For ThreeDays.', { expectName: false });
   assert.deepEqual(glued.medications.map((m) => [m.drug, m.strength, m.frequency, m.durationDays]), [['Paracetamol', 650, 'three times daily', 3]]);
   assert.deepEqual(parseTranscript('cough twoweeks', { expectName: false }).complaints, [{ symptom: 'Cough', durationDays: 14 }]);
+  assert.deepEqual(parseTranscript('Ravikumar 35 Male, FEVER For 2 Days, BP 130By 80,').findings, ['BP 130/80 mmHg']);
 });
